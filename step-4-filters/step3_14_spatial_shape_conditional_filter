@@ -1,0 +1,413 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification/RF_reg_10_v3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_14 - SPATIAL SHAPE CONDICIONAL
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Filtro geométrico que elimina manchas de clases antrópicas
+//  (15 pastura, 18 agricultura) con forma irregular o fragmentada.
+//  Complementa el sweep espacial de step3_13 detectando ruido
+//  que sobrevive por tamaño pero tiene forma sospechosa
+//  (alargada, sin núcleo compacto, motas dispersas).
+//
+//  Métricas geométricas por patch:
+//    - area_ha: superficie del patch
+//    - patch_pixels: cantidad de pixels
+//    - bbox_pixels: pixels del bounding box
+//    - fill_ratio = patch_pixels / bbox_pixels
+//      (mide qué tan compacta es la forma. Manchas alargadas
+//       tienen fill bajo)
+//    - core_pixels: pixels cuya vecindad 3x3 es toda del patch
+//      (identifica si hay un núcleo sólido)
+//
+//  Un patch se elimina si es pequeño Y tiene forma sospechosa:
+//    smallPatch     = area <= MAX_PATCH_HA
+//    lowFill        = fill_ratio < MIN_FILL_RATIO
+//    noCore         = core_pixels == 0 (sin núcleo 3x3)
+//    tinySpeckle    = patch_pixels <= MAX_SPECKLE_PIXELS
+//
+//    remove = smallPatch AND (lowFill OR noCore OR tinySpeckle)
+//
+//  Reemplazo: focalMode en radio CONTEXT_RADIUS_METERS excluyendo
+//  la clase objetivo. Asigna la clase mayoritaria del vecindario.
+//
+//  NOTA IMPORTANTE - PESO COMPUTACIONAL:
+//    Este filtro es pesado. connectedComponents con maxSize alto
+//    es una de las operaciones más caras de GEE. Se procesa año
+//    por año con checkpoints cada CHECKPOINT_EVERY_N_YEARS años
+//    para mantener el árbol bajo control. Si aún así falla,
+//    descomponer en scripts separados por rango de años.
+//
+//  Base: cerrado_col11/16_spatialShape.js
+//  Adaptaciones vs Cerrado:
+//    - Clases objetivo PY: [15, 18] (no clase 21 del Cerrado)
+//    - Rango temporal 1985-2025 (41 años)
+//    - Batch por año con checkpoints
+//    - Iteración explícita sobre TARGET_CLASSES dentro de cada año
+//
+//  Input:      Paraguay_Col3_step3_13_espacial_final_v11
+//  Output:     Paraguay_Col3_step3_14_spatial_shape_v11
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_13_espacial_final_v' + versao_out;
+var output_name = 'Paraguay_Col3_classification_ft_v' + versao_out;
+
+var startYear = 1985;
+var endYear   = 2025;
+
+// ============================================================
+//  PARÁMETROS AJUSTABLES
+// ============================================================
+// Clases a evaluar por forma
+var TARGET_CLASSES = [15, 18];
+
+// Umbral de tamaño: patches mayores a este NO se evalúan
+var MAX_PATCH_HA = 0.5;
+
+// Límite para connectedComponents (128 px cubre ~1.15 ha a 30m)
+var MAX_OBJECT_PIXELS = 128;
+
+// Umbral de compacidad: patches con fill_ratio menor son sospechosos
+var MIN_FILL_RATIO = 0.65;
+
+// Habilitar criterio "sin núcleo 3x3"
+var USE_NO_CORE_CRITERION = true;
+
+// Habilitar remoción de motas muy pequeñas
+var REMOVE_VERY_SMALL_SPECKLES = true;
+
+// Máximo de píxeles para considerar mota
+var MAX_SPECKLE_PIXELS = 3;
+
+// Radio del contexto para calcular focalMode del reemplazo (metros)
+var CONTEXT_RADIUS_METERS = 150;
+
+// Checkpoint cada N años para reducir árbol acumulado
+var CHECKPOINT_EVERY_N_YEARS = 10;
+
+
+// Otros
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+// Kernel para conectividad (8-neighbor)
+var CONNECTEDNESS_KERNEL = ee.Kernel.square(1);
+
+
+// ============================================================
+//  2. CARGA DE INPUT
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Clases objetivo:', TARGET_CLASSES.join(','));
+
+
+// ============================================================
+//  3. HELPERS Y ARRAY DE BANDAS
+// ============================================================
+var getBandName = function(year) { return 'classification_' + year; };
+
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return getBandName(y); });
+
+var classification = classificationInput.select(bandNames);
+
+var bandsArray = years.map(function(y) {
+  return classification.select(getBandName(y));
+});
+
+var getBand = function(year) { return bandsArray[year - startYear]; };
+var setBand = function(year, img) { bandsArray[year - startYear] = img; };
+
+var checkpointBandsArray = function() {
+  var cp = ee.ImageCollection.fromImages(
+    bandsArray.map(function(b, i) { return b.rename(bandNames[i]); })
+  ).toBands().rename(bandNames);
+  bandsArray = years.map(function(y) { return cp.select(getBandName(y)); });
+};
+
+
+// ============================================================
+//  4. CÁLCULO DE MÉTRICAS DE PATCH POR CLASE
+// ============================================================
+var getPatchMetrics = function(bandImg, targetClass) {
+  // Pixeles de la clase objetivo
+  var classMask = bandImg.eq(targetClass).selfMask();
+
+  // Etiquetar componentes conectados (8-neighbor)
+  var labels = classMask.connectedComponents({
+    connectedness: CONNECTEDNESS_KERNEL,
+    maxSize: MAX_OBJECT_PIXELS
+  }).select('labels');
+
+  var validObjects = labels.mask();
+
+  // Contador constante para reducciones
+  var one = ee.Image(1).updateMask(validObjects).rename('one');
+
+  // Cantidad de pixels por patch
+  var patchPixels = one.addBands(labels).reduceConnectedComponents({
+    reducer: ee.Reducer.sum(),
+    labelBand: 'labels',
+    maxSize: MAX_OBJECT_PIXELS
+  }).rename('patch_pixels');
+
+  // Área en ha por patch
+  var patchAreaHa = ee.Image.pixelArea().divide(10000)
+    .updateMask(validObjects)
+    .addBands(labels)
+    .reduceConnectedComponents({
+      reducer: ee.Reducer.sum(),
+      labelBand: 'labels',
+      maxSize: MAX_OBJECT_PIXELS
+    }).rename('patch_area_ha');
+
+  // Coordenadas para bounding box
+  var coords = ee.Image.pixelCoordinates(bandImg.projection());
+  var x = coords.select('x').updateMask(validObjects).rename('x');
+  var y = coords.select('y').updateMask(validObjects).rename('y');
+
+  var minX = x.addBands(labels).reduceConnectedComponents({
+    reducer: ee.Reducer.min(), labelBand: 'labels', maxSize: MAX_OBJECT_PIXELS
+  });
+  var maxX = x.addBands(labels).reduceConnectedComponents({
+    reducer: ee.Reducer.max(), labelBand: 'labels', maxSize: MAX_OBJECT_PIXELS
+  });
+  var minY = y.addBands(labels).reduceConnectedComponents({
+    reducer: ee.Reducer.min(), labelBand: 'labels', maxSize: MAX_OBJECT_PIXELS
+  });
+  var maxY = y.addBands(labels).reduceConnectedComponents({
+    reducer: ee.Reducer.max(), labelBand: 'labels', maxSize: MAX_OBJECT_PIXELS
+  });
+
+  var bboxPixels = maxX.subtract(minX).add(1)
+    .multiply(maxY.subtract(minY).add(1))
+    .rename('bbox_pixels');
+
+  var fillRatio = patchPixels.divide(bboxPixels).rename('fill_ratio');
+
+  // Núcleo: pixel donde vecindad 3x3 es toda de la clase
+  var classBinary = bandImg.eq(targetClass).unmask(0).rename('class_bin');
+  var core = classBinary.reduceNeighborhood({
+    reducer: ee.Reducer.min(),
+    kernel: ee.Kernel.square(1)
+  }).eq(1).updateMask(validObjects).rename('core');
+
+  var corePixels = core.addBands(labels).reduceConnectedComponents({
+    reducer: ee.Reducer.sum(),
+    labelBand: 'labels',
+    maxSize: MAX_OBJECT_PIXELS
+  }).rename('core_pixels');
+
+  return ee.Image.cat([
+    labels.rename('labels'),
+    patchPixels,
+    patchAreaHa,
+    bboxPixels,
+    fillRatio,
+    corePixels
+  ]);
+};
+
+
+// ============================================================
+//  5. MÁSCARA DE REMOCIÓN
+// ============================================================
+var getRemovalMask = function(bandImg, metrics, targetClass) {
+  var patchAreaHa = metrics.select('patch_area_ha');
+  var patchPixels = metrics.select('patch_pixels');
+  var fillRatio   = metrics.select('fill_ratio');
+  var corePixels  = metrics.select('core_pixels');
+
+  // Patch pequeño (candidato para evaluación)
+  var smallPatch = patchAreaHa.lte(MAX_PATCH_HA);
+
+  // Forma sospechosa: fill bajo
+  var lowFill = fillRatio.lt(MIN_FILL_RATIO);
+  var suspiciousShape = lowFill;
+
+  // + criterio "sin núcleo"
+  if (USE_NO_CORE_CRITERION) {
+    var noCore = corePixels.eq(0).and(patchPixels.gt(MAX_SPECKLE_PIXELS));
+    suspiciousShape = suspiciousShape.or(noCore);
+  }
+
+  // + criterio "mota diminuta"
+  if (REMOVE_VERY_SMALL_SPECKLES) {
+    var tinySpeckle = patchPixels.lte(MAX_SPECKLE_PIXELS);
+    suspiciousShape = suspiciousShape.or(tinySpeckle);
+  }
+
+  // Máscara final de remoción
+  return bandImg.eq(targetClass).and(smallPatch).and(suspiciousShape);
+};
+
+
+// ============================================================
+//  6. APLICACIÓN POR AÑO PARA UNA CLASE
+// ============================================================
+var applyShapeFilterForClass = function(bandImg, targetClass) {
+  var metrics = getPatchMetrics(bandImg, targetClass);
+  var removalMask = getRemovalMask(bandImg, metrics, targetClass);
+
+  // Contexto: pixels que NO son la clase objetivo Y no son NoData
+  var replacementContext = bandImg.updateMask(
+    bandImg.neq(targetClass).and(bandImg.neq(0))
+  );
+
+  // Focal mode del contexto en radio configurable
+  var contextMode = replacementContext.focalMode(
+    CONTEXT_RADIUS_METERS, 'circle', 'meters'
+  );
+
+  // Solo aplicar donde hay contexto válido para reemplazar
+  var validReplacement = contextMode.mask();
+  var finalMask = removalMask.and(validReplacement);
+
+  // Aplicar reemplazo
+  return bandImg.where(finalMask, contextMode.unmask(bandImg));
+};
+
+
+// ============================================================
+//  7. FUNCIÓN COMBINADA POR AÑO (todas las clases objetivo)
+// ============================================================
+var applyShapeFilterAllClasses = function(bandImg) {
+  var result = bandImg;
+  TARGET_CLASSES.forEach(function(cls) {
+    result = applyShapeFilterForClass(result, cls);
+  });
+  return result;
+};
+
+
+// ============================================================
+//  8. EJECUCIÓN CON CHECKPOINTS
+// ============================================================
+print('Aplicando filtro de forma a ' + years.length + ' años y ' + TARGET_CLASSES.length + ' clases');
+
+for (var yi = 0; yi < years.length; yi++) {
+  var year = years[yi];
+  setBand(year, applyShapeFilterAllClasses(getBand(year)));
+
+  // Checkpoint cada N años para mantener el árbol bajo control
+  if ((yi + 1) % CHECKPOINT_EVERY_N_YEARS === 0 && yi < years.length - 1) {
+    print('  Checkpoint tras año ' + year);
+    checkpointBandsArray();
+  }
+}
+
+
+// ============================================================
+//  9. RECOMBINACIÓN FINAL
+// ============================================================
+var namedBands = bandsArray.map(function(bandImg, idx) {
+  return bandImg.toInt8().rename(bandNames[idx]);
+});
+
+var outputClassification = ee.ImageCollection.fromImages(namedBands)
+  .toBands()
+  .rename(bandNames);
+
+
+// ============================================================
+//  10. METADATA
+// ============================================================
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Spatial shape condicional: elimina patches de 15/18 con forma irregular')
+  .set('step', '3_14_spatial_shape')
+  .set('input_asset', input_name)
+  .set('target_classes', TARGET_CLASSES.join(','))
+  .set('max_patch_ha', MAX_PATCH_HA)
+  .set('max_object_pixels', MAX_OBJECT_PIXELS)
+  .set('min_fill_ratio', MIN_FILL_RATIO)
+  .set('use_no_core_criterion', USE_NO_CORE_CRITERION ? 'true' : 'false')
+  .set('remove_very_small_speckles', REMOVE_VERY_SMALL_SPECKLES ? 'true' : 'false')
+  .set('max_speckle_pixels', MAX_SPECKLE_PIXELS)
+  .set('context_radius_meters', CONTEXT_RADIUS_METERS);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+
+
+// ============================================================
+//  11. VISUALIZACIÓN (todos en false por default para no colgar)
+// ============================================================
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+
+Map.addLayer(classificationInput, vis, 'Input step3_13 (' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, vis, 'Output step3_14 (' + Y_VIS + ')', false);
+
+// Píxeles cambiados en año pivote
+var input_year_vis  = classificationInput.select(band_vis);
+var output_year_vis = outputClassification.select(band_vis);
+var changed = input_year_vis.neq(output_year_vis);
+Map.addLayer(changed.selfMask(),
+  {palette: ['ff00ff']},
+  'Pixeles CAMBIADOS por step3_14 en ' + Y_VIS + ' (magenta)',
+  false);
+
+// Diagnóstico de métricas para año pivote (para calibración visual)
+var diagBand = classificationInput.select(band_vis);
+TARGET_CLASSES.forEach(function(cls) {
+  var m = getPatchMetrics(diagBand, cls);
+  Map.addLayer(m.select('fill_ratio'),
+    {min: 0, max: 1, palette: ['ff0000', 'ffff00', '00ff00']},
+    'Fill ratio clase ' + cls + ' (' + Y_VIS + ')',
+    false);
+  Map.addLayer(m.select('patch_area_ha'),
+    {min: 0, max: 5, palette: ['ff0000', 'ffff00', '00ff00']},
+    'Patch area ha clase ' + cls + ' (' + Y_VIS + ')',
+    false);
+});
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  12. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

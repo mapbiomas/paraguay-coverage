@@ -1,0 +1,209 @@
+// ============================================================
+//  AUX-01 - HAND CLASSES
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Genera un raster con:
+//    - Banda 'hand_class' (byte): 4 categorías topográficas
+//      con umbrales únicos para todo Paraguay.
+//    - Banda 'hand_raw' (float): valor original de HAND en
+//      metros, para filtros consumidores que quieran aplicar
+//      sus propios umbrales.
+//
+//  Categorías de hand_class:
+//    0 = Waterlogged  (HAND <= 5.3 m, terreno inundable)
+//    1 = Ecotone      (HAND 5.3-15 m, transición)
+//    2 = Slope        (HAND > 15 m con pendiente > 5°)
+//    3 = Plateau      (HAND > 15 m con pendiente <= 5°)
+//
+//  Nota sobre umbrales:
+//    Se probó una versión con umbrales diferenciados por región
+//    ecológica (Occidental/Oriental) que resultaba visualmente
+//    más discriminada. Se descartó porque:
+//     - La sobre-clasificación del Chaco como waterlogged es un
+//       costo aceptable para el uso funcional del AUX (F07 usa
+//       waterlogged como EXCEPCIÓN al filtro, no como forzado;
+//       F10 aplica solo donde ya hay clases 6/11).
+//     - El Chaco húmedo real es dominante en el occidente PY —
+//       marcar como waterlogged toda esa zona es más consistente
+//       con evitar destruir patrones inundables legítimos.
+//     - La banda hand_raw ya da flexibilidad para que filtros
+//       posteriores apliquen umbrales propios sin fijar por
+//       región desde acá.
+//
+//  Consumido por:
+//    - F03 Topographic (opcional)
+//    - F07 Trajectories (excepción waterlogged - Regla PY 2)
+//    - F10 Inundables (reemplazo de ic-probabilidad-area-humeda)
+//
+//  Adaptado del Filtro_Hand(altura) del Chaco AR Col6/Col2.
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out  = '9';
+var dircol_ft   = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var output_name = 'col3_classes_hand_v' + versao_out;
+var outdir      = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER'
+// Umbrales (defaults del Chaco AR, mantenidos)
+var hand_limit     = 15;     // separa ecotone de terreno alto (m)
+var lim_class_hand = 5.3;    // separa waterlogged de ecotone (m)
+var lim_slope      = 0.087;  // 5° en radianes, separa slope/plateau
+
+// Datos externos
+var srtm        = ee.Image("USGS/SRTMGL1_003");
+var hand30_1000 = ee.Image("users/gena/GlobalHAND/30m/hand-1000");
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+
+// ============================================================
+//  2. FUNCIONES UTILITARIAS
+// ============================================================
+function radians(img) {
+  return img.toFloat().multiply(3.1415927).divide(180);
+}
+
+function hillshade(az, ze, slope, aspect) {
+  var azimuth = radians(ee.Image(az));
+  var zenith  = radians(ee.Image(ze));
+  return azimuth.subtract(aspect).cos()
+    .multiply(slope.sin()).multiply(zenith.sin())
+    .add(zenith.cos().multiply(slope.cos()));
+}
+
+function hillshadeit(image, elevation, weight, height_multiplier, azimuth, zenith) {
+  var hsv = image.unitScale(0, 255).rgbToHsv();
+
+  var terrain = ee.call('Terrain', elevation.multiply(height_multiplier));
+  var slope   = radians(terrain.select(['slope']));
+  var aspect  = radians(terrain.select(['aspect'])).resample('bicubic');
+  var hs      = hillshade(azimuth, zenith, slope, aspect).resample('bicubic');
+
+  var intensity = hs.multiply(weight).multiply(hsv.select('value'));
+  var huesat    = hsv.select('hue', 'saturation');
+
+  return ee.Image.cat(huesat, intensity).hsvToRgb();
+}
+
+
+// ============================================================
+//  3. FUNCIÓN PRINCIPAL: GENERACIÓN DE HAND CLASSES
+// ============================================================
+var doHandClasses = function(dist) {
+  var gaussianKernel = ee.Kernel.gaussian(3, 2, 'pixels', true, 2);
+  var terrain = ee.call('Terrain', srtm.convolve(gaussianKernel));
+
+  var slope = radians(terrain.select(['slope'])).lt(lim_slope);
+
+  slope = slope
+    .focal_max({radius: 50, units: 'meters'})
+    .focal_min({radius: 50, units: 'meters'});
+
+  var hand_class = hand30_1000.addBands(slope).expression(
+    "(b(0) <= " + lim_class_hand + " )                              ? 0" +
+    ": (b(0) <= " + dist + " && b(0) > " + lim_class_hand + " )     ? 1" +
+    ": (b(0) >  " + dist + " && b(1) == 0 )                         ? 2" +
+    ": (b(0) >  " + dist + " && b(1) == 1 )                         ? 3" +
+    ": 0"
+  );
+
+  return hand_class;
+};
+
+
+// ============================================================
+//  4. FUNCIÓN DE VISUALIZACIÓN (solo para debug visual)
+// ============================================================
+var showOffHand = function(dist) {
+  var gaussianKernel = ee.Kernel.gaussian(3, 2, 'pixels', true, 2);
+  var terrain = ee.call('Terrain', srtm.convolve(gaussianKernel));
+
+  var slope = radians(terrain.select(['slope'])).lt(lim_slope);
+  slope = slope
+    .focal_max({radius: 50, units: 'meters'})
+    .focal_min({radius: 50, units: 'meters'});
+
+  var hand_class = hand30_1000.addBands(slope).expression(
+    "(b(0) <= " + lim_class_hand + " )                              ? 0" +
+    ": (b(0) <= " + dist + " && b(0) > " + lim_class_hand + " )     ? 1" +
+    ": (b(0) >  " + dist + " && b(1) == 0 )                         ? 2" +
+    ": (b(0) >  " + dist + " && b(1) == 1 )                         ? 3" +
+    ": 0"
+  );
+
+  var style_hand_classes =
+    "<RasterSymbolizer>" +
+    "  <ColorMap type=\"intervals\" extended=\"false\">" +
+    "    <ColorMapEntry color=\"#000055\" quantity=\"0\" label=\"Waterlogged\"/>" +
+    "    <ColorMapEntry color=\"#00ff00\" quantity=\"1\" label=\"Ecotone\"/>" +
+    "    <ColorMapEntry color=\"#ffff00\" quantity=\"2\" label=\"Slope\"/>" +
+    "    <ColorMapEntry color=\"#ff0000\" quantity=\"3\" label=\"Plateau\"/>" +
+    "  </ColorMap>" +
+    "</RasterSymbolizer>";
+
+  var hand_class_vis = hand_class.sldStyle(style_hand_classes);
+  return hillshadeit(hand_class_vis, srtm, 1.1, 2, 90, 30);
+};
+
+
+// ============================================================
+//  5. GENERACIÓN
+// ============================================================
+var hand_class = doHandClasses(hand_limit).rename('hand_class');
+var hand_raw   = hand30_1000.rename('hand_raw').toFloat();
+
+// Composición: hand_class (byte) + hand_raw (float)
+var output = hand_class.toByte().addBands(hand_raw).clip(region_col3);
+
+
+// ============================================================
+//  6. VISUALIZACIÓN
+// ============================================================
+var new_hand = showOffHand(hand_limit);
+
+Map.addLayer(new_hand, {}, 'HAND colorido con hillshade', false);
+Map.addLayer(hand_raw.clip(region_col3),
+  {min: 0, max: 30, palette: ['000000', '00ffff', 'ffffff']},
+  'HAND raw (m)', false);
+Map.addLayer(output.select('hand_class'),
+  {min: 0, max: 3, palette: ['000055', '00ff00', 'ffff00', 'ff0000']},
+  'HAND classes (0=Waterlogged, 1=Ecotone, 2=Slope, 3=Plateau)');
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  7. METADATA
+// ============================================================
+output = output
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'HAND classes: 0=Waterlogged, 1=Ecotone, 2=Slope, 3=Plateau + banda hand_raw en metros')
+  .set('step', 'AUX-01_hand_classes')
+  .set('hand_limit',     hand_limit)
+  .set('lim_class_hand', lim_class_hand)
+  .set('lim_slope',      lim_slope)
+  .set('source_hand',    'users/gena/GlobalHAND/30m/hand-1000')
+  .set('source_dem',     'USGS/SRTMGL1_003');
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas:', output.bandNames());
+
+
+// ============================================================
+//  8. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: output,
+  description: output_name,
+  assetId: outdir + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

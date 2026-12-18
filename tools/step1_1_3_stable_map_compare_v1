@@ -1,0 +1,55 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+/**
+ * ============================================================================
+ * COMPARACIÓN — conteo de píxeles por clase y región: ORIGINAL vs CORREGIDO
+ * ----------------------------------------------------------------------------
+ * Lee los dos assets YA EXPORTADOS (no recalcula nada -> liviano, sin timeout).
+ * Sirve para ver cuánto mordió el filtro en cada clase-región, y comparar
+ * distintas configuraciones del paso intermedio.
+ * ============================================================================
+ */
+
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+var region_id = 'reg_id';
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = { min: 0, max: 69, palette: palettes.get('classification9'), format: 'png' };
+// Assets ya exportados
+var original  = ee.Image('projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/STABLE/paraguay_STABLE_MAP_col2_3').rename('class_reference');
+var corregido = ee.Image('projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/STABLE/paraguay_STABLE_MAP_col2_3_5').rename('class_reference');
+
+// Conteo de píxeles por clase, por región
+function conteoPorClase(imagen, etiqueta) {
+  var stats = imagen.reduceRegions({
+    collection: region_col3,
+    reducer: ee.Reducer.frequencyHistogram(),
+    scale: 30,
+    tileScale: 8
+  });
+  var tabla = stats.map(function (f) {
+    return ee.Feature(null, {
+      reg_id: f.get(region_id),
+      histograma: f.get('histogram')
+    });
+  });
+  print(etiqueta, tabla);
+}
+
+conteoPorClase(original,  'Conteo por clase y región — ORIGINAL');
+conteoPorClase(corregido, 'Conteo por clase y región — CORREGIDO');
+
+Map.addLayer(corregido, vis, '1) Estable ORIGINAL', false);

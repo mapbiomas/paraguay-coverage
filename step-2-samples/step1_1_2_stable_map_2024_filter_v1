@@ -1,0 +1,178 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+/**
+ * ============================================================================
+ * PASO INTERMEDIO — Corrección del mapa estable con probabilidades de
+ * Dynamic World (cambio de cobertura en 2024), agregado a 30 m por MAYORÍA
+ * ----------------------------------------------------------------------------
+ *   [mapa estable normal] -> [ESTE SCRIPT] -> asset nuevo "estable corregido"
+ *
+ * LÓGICA
+ *   - DW tiene una observación cada pocos días, con 9 probabilidades de clase.
+ *   - Promedio esas probabilidades ANTES (2022-2023) y en 2024. Promediar
+ *     diluye los bajones que se recuperan (ruido) y deja lo que se sostiene.
+ *   - Clase dominante = la de mayor probabilidad media en cada ventana.
+ *   - Si la dominante cambió entre ANTES y 2024 -> transición de cobertura
+ *     (capta natural<->antrópico Y cultivo<->pastura).
+ *   - Confirmación 2025: solo cuenta si en 2025 NO volvió a la clase original.
+ *
+ * RESOLUCIÓN (10 m DW -> 30 m estable)
+ *   La máscara de cambio se calcula a 10 m y se baja a 30 m por MAYORÍA:
+ *   un píxel de 30 m se marca como cambiado solo si una fracción suficiente
+ *   de sus 9 subpíxeles de 10 m cambió (MAJORITY_FRAC). Así un píxel sano con
+ *   1-2 subpíxeles ruidosos encima NO se toca. Minimiza el problema de borde;
+ *   no lo elimina (un píxel a caballo del borde se decide entero hacia donde
+ *   predomina).
+ * ============================================================================
+ */
+
+// ==================================================================
+// CONFIG
+// ==================================================================
+var stable_map_asset = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/STABLE/paraguay_STABLE_MAP_col2_3';
+var output_asset = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/STABLE'
+var stable_map_out_version = '3_5'
+var stable_map_name = 'paraguay_STABLE_MAP_col2_v'+stable_map_out_version
+
+// Ventanas temporales
+var BASE_START = '2022-01-01';  var BASE_END = '2024-01-01';  // "antes"
+var TGT_START  = '2024-01-01';  var TGT_END  = '2025-01-01';  // año evaluado
+var CONF_START = '2025-01-01';  var CONF_END = '2026-01-01';  // confirmación
+
+var USE_2025_CONFIRMATION = true;
+
+// Confianza mínima de la clase dominante (0 = sin piso; subir a 0.5 si hay ruido)
+var MIN_PROB = 0;
+
+// Mayoría para marcar un píxel de 30 m como cambiado.
+// 5/9 = mayoría simple ; 7/9 = más exigente (protege más lo sano).
+var MAJORITY_FRAC = 7 / 9;
+
+// Mostrar la versión 30 m por mayoría en el mapa (solo con ZOOM, si no da error
+// de tamaño a escala país). false = el mapa muestra la vista 10 m (segura).
+var SHOW_MAJORITY_30M = false;
+
+// ==================================================================
+// CARGA
+// ==================================================================
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = { min: 0, max: 69, palette: palettes.get('classification9'), format: 'png' };
+
+var region_col3 = regUtils.loadRegionCol3Fixed();
+var aoi = region_col3.geometry();
+
+var stable_map = ee.Image(stable_map_asset).rename('class_reference');
+var stableProj = stable_map.projection();
+
+var probBands = ['water', 'trees', 'grass', 'flooded_vegetation', 'crops',
+                 'shrub_and_scrub', 'built', 'bare', 'snow_and_ice'];
+
+var dw = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1').filterBounds(aoi);
+var dwProj = ee.Image(dw.first()).projection();   // proyección nativa 10 m
+
+// ==================================================================
+// CLASE DOMINANTE POR VENTANA
+// ==================================================================
+function dominantAndMax(start, end) {
+  var meanImg = dw.filterDate(start, end).select(probBands).mean();
+  var dom = meanImg.toArray().arrayArgmax().arrayGet([0]).rename('dom');
+  var mx  = meanImg.reduce(ee.Reducer.max()).rename('max');
+  return dom.addBands(mx);
+}
+
+var base = dominantAndMax(BASE_START, BASE_END);
+var tgt  = dominantAndMax(TGT_START,  TGT_END);
+var conf = dominantAndMax(CONF_START, CONF_END);
+
+// ==================================================================
+// DETECCIÓN DE CAMBIO (a 10 m)
+// ==================================================================
+var changed = tgt.select('dom').neq(base.select('dom'));
+
+if (MIN_PROB > 0) {
+  changed = changed
+    .and(base.select('max').gte(MIN_PROB))
+    .and(tgt.select('max').gte(MIN_PROB));
+}
+var changed2024 = changed.rename('changed2024');
+
+var persists = conf.select('dom').neq(base.select('dom'));
+var changedFinal = USE_2025_CONFIRMATION ? changed2024.and(persists) : changed2024;
+changedFinal = changedFinal.unmask(0).rename('changed');
+
+var softened = changed2024.and(persists.not()).rename('softened');
+
+// ==================================================================
+// AGREGACIÓN A 30 m POR MAYORÍA (solo este paso baja de 10 m a 30 m)
+// ==================================================================
+// fracción de subpíxeles de 10 m que cambiaron, dentro de cada celda de 30 m
+var changedFrac30 = changedFinal
+  .setDefaultProjection(dwProj)                       // asegura que parte de 10 m
+  .reduceResolution({ reducer: ee.Reducer.mean(), maxPixels: 64 })
+  .reproject(stableProj.atScale(30));
+
+var changed30 = changedFrac30.gte(MAJORITY_FRAC).rename('changed30');
+
+// keep: donde NO se borra
+var keep10 = changedFinal.not();          // vista segura (10 m), para el mapa
+var keep30 = changed30.unmask(0).not();   // lo que se exporta (30 m por mayoría)
+
+// ==================================================================
+// APLICAR AL MAPA ESTABLE
+// ==================================================================
+var stable_corrected_export  = stable_map.updateMask(keep30);   // EXPORT
+var stable_corrected_display = stable_map.updateMask(keep10);   // vista aprox 10 m
+
+// ==================================================================
+// VISUALIZACIÓN
+// ==================================================================
+Map.addLayer(stable_map, vis, '1) Estable ORIGINAL', false);
+Map.addLayer(changedFinal.selfMask(), {palette: ['#e01b07']}, '2) Cambio confirmado 10 m', false);
+Map.addLayer(softened.selfMask(), {palette: ['#1f78b4']}, 'Perdonado por 2025', false);
+
+if (SHOW_MAJORITY_30M) {
+  // OJO: a escala país puede dar "output too large"; hacer ZOOM para verla.
+  Map.addLayer(stable_corrected_export, vis, '3) Estable CORREGIDO (30 m mayoría)', true);
+} else {
+  Map.addLayer(stable_corrected_display, vis, '3) Estable CORREGIDO (vista 10 m)', true);
+}
+
+
+// ==================================================================
+// EXPORT  (siempre la versión 30 m por mayoría)
+// ==================================================================
+stable_corrected_export = stable_corrected_export
+  .set('territory', 'PARAGUAY')
+  .set('source_stable', stable_map_asset)
+  .set('method', 'DW_prob_dominant_change_majority30m')
+  .set('screening_target_year', 2024)
+  .set('confirmation_year', USE_2025_CONFIRMATION ? 2025 : 0)
+  .set('min_prob', MIN_PROB)
+  .set('majority_frac', MAJORITY_FRAC);
+
+
+Export.image.toAsset({
+    image: stable_corrected_export,
+    description: stable_map_name,
+    assetId: output_asset + '/' + stable_map_name,
+    scale: 30,
+    pyramidingPolicy: {
+        '.default': 'mode'
+    },
+    maxPixels: 1e13,
+    region: geometry
+});

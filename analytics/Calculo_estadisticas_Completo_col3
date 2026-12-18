@@ -1,0 +1,248 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    /* displayProperties: [
+      {
+        "type": "rectangle"
+      }
+    ] */
+    ee.Geometry.Polygon(
+        [[[-69.76098265557658, -15.478081873090272],
+          [-69.76098265557658, -35.03273602734271],
+          [-53.69897093682658, -35.03273602734271],
+          [-53.69897093682658, -15.478081873090272]]], null, false),
+    limite_region = ee.FeatureCollection("projects/mapbiomas-chaco/COLECCION-3/Limite/Limite_Chaco_col3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+/**
+ * @description
+ *    Cálculo de área por clase y año para MapBiomas Paraguay Col3
+ *    Formato de salida: CSV largo (una fila por territorio × clase × año)
+ *    Post-procesamiento en Python pivotea a formato ancho y empaqueta en xlsx.
+ *
+ * @author
+ *    João Siqueira / Sofía Sarrailhé (script original Chaco Col4)
+ *    Adaptación PY Col3: Camilo Benítez
+ */
+
+// =============================================================
+// CONFIGURACIÓN
+// =============================================================
+
+var version_clasificacion = '1';
+var col = '3';
+
+var filtradas = 1;
+var version_filtro = 'v12';
+var nombre_periodo = '85-25';
+
+var scale = 30;
+var driverFolder = 'Exportar_areas_PY_col3';
+
+var years = [];
+for (var y = 1985; y <= 2025; y++) { years.push(y); }
+
+// =============================================================
+// ASSET DE CLASIFICACIÓN
+// =============================================================
+
+var asset = ee.Image('projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft/Paraguay_Col3_classification_ft_v12');
+
+// =============================================================
+// CORTES TERRITORIALES
+//   name:      sufijo del CSV exportado
+//   asset:     path del asset en GEE
+//   props:     propiedades del vector a preservar como columnas
+//   featureId: propiedad existente para feature_id (null = secuencial)
+// =============================================================
+
+var ASSET_BASE = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/VECTOR/';
+
+var territorialCuts = [
+  {
+    name: 'PAIS',
+    asset: ASSET_BASE + 'PY_LEVEL_1',
+    props: ['LEVEL_1'],
+    featureId: 'ID',
+  },
+  {
+    name: 'DEPARTAMENTOS',
+    asset: ASSET_BASE + 'PY_LEVEL_2',
+    props: ['LEVEL_1', 'LEVEL_2'],
+    featureId: 'ID',
+  },
+  {
+    name: 'DISTRITOS',
+    asset: ASSET_BASE + 'PY_LEVEL_3',
+    props: ['LEVEL_1', 'LEVEL_2', 'LEVEL_3'],
+    featureId: 'ID',
+  },
+  {
+    name: 'ECORREGIONES-DINERSTEIN',
+    asset: ASSET_BASE + 'Ecorregiones_DINERTTEIN_1995',
+    props: ['LEVEL_1'],
+    featureId: null,
+  },
+  {
+    name: 'ECORREGIONES-SEAM',
+    asset: ASSET_BASE + 'ECORREGION_SEAM',
+    props: ['LEVEL_1', 'LEVEL_2'],
+    featureId: null,
+  },
+  {
+    name: 'AREAS-PROTEGIDAS',
+    asset: ASSET_BASE + 'ASP_MADES_2022',
+    props: ['LEVEL_1', 'LEVEL_2'],
+    featureId: null,
+  },
+  {
+    name: 'RESERVA-BIOSFERA',
+    asset: ASSET_BASE + 'RESERVA_BIOSFERA',
+    props: ['LEVEL_1'],
+    featureId: null,
+  },
+  {
+    name: 'SITIOS-RAMSAR',
+    asset: ASSET_BASE + 'Sitios_RAMSAR',
+    props: ['LEVEL_1'],
+    featureId: null,
+  },
+  {
+    name: 'COMUNIDADES-INDIGENAS',
+    asset: ASSET_BASE + 'Comunidades_Indigenas_FAPI',
+    props: ['LEVEL_1', 'LEVEL_2'],
+    featureId: null,
+  },
+  // CUENCAS: dividido por TIPO y por rango de años (muy pesado en memoria)
+  {name: 'CUENCAS-RIO-APA-85-95',       asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Apa'],      yearStart: 1985, yearEnd: 1995},
+  {name: 'CUENCAS-RIO-APA-96-05',       asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Apa'],      yearStart: 1996, yearEnd: 2005},
+  {name: 'CUENCAS-RIO-APA-06-15',       asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Apa'],      yearStart: 2006, yearEnd: 2015},
+  {name: 'CUENCAS-RIO-APA-16-25',       asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Apa'],      yearStart: 2016, yearEnd: 2025},
+  {name: 'CUENCAS-RIO-PARAGUAY-85-95',  asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Paraguay'], yearStart: 1985, yearEnd: 1995},
+  {name: 'CUENCAS-RIO-PARAGUAY-96-05',  asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Paraguay'], yearStart: 1996, yearEnd: 2005},
+  {name: 'CUENCAS-RIO-PARAGUAY-06-15',  asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Paraguay'], yearStart: 2006, yearEnd: 2015},
+  {name: 'CUENCAS-RIO-PARAGUAY-16-25',  asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Paraguay'], yearStart: 2016, yearEnd: 2025},
+  {name: 'CUENCAS-RIO-PARANA-85-95',    asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Parana'],   yearStart: 1985, yearEnd: 1995},
+  {name: 'CUENCAS-RIO-PARANA-96-05',    asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Parana'],   yearStart: 1996, yearEnd: 2005},
+  {name: 'CUENCAS-RIO-PARANA-06-15',    asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Parana'],   yearStart: 2006, yearEnd: 2015},
+  {name: 'CUENCAS-RIO-PARANA-16-25',    asset: ASSET_BASE + 'Cuencas_del_Paraguay', props: ['NOMBRE', 'TIPO'], featureId: null, filter: ['TIPO', 'Cuencas del Rio Parana'],   yearStart: 2016, yearEnd: 2025},
+  {
+    name: 'KBAs',
+    asset: ASSET_BASE + 'KBAs_Paraguay_2026',
+    props: ['NatName', 'Country'],
+    featureId: 'SitRecID',
+  },
+  {
+    name: 'UNIDADES-HIDROGRAFICAS',
+    asset: ASSET_BASE + 'UH_2019_Res_521',
+    props: ['Unid_Hidro', 'Region', 'Vertiente'],
+    featureId: 'ID',
+  },
+];
+
+// =============================================================
+// PREPARACIÓN
+// =============================================================
+
+var mapbiomas = ee.Image(asset).selfMask();
+var pixelArea = ee.Image.pixelArea().divide(1000000);  // km²
+
+// =============================================================
+// FUNCIÓN: cálculo de área por clase por polígono, por año
+// =============================================================
+
+var calculateAreaPerYear = function(zonas, terrProps, year) {
+
+  var band = 'classification_' + year;
+  var image = mapbiomas.select(band);
+  var areaImage = pixelArea.addBands(image);
+
+  var reduced = areaImage.reduceRegions({
+    collection: zonas,
+    reducer: ee.Reducer.sum().group(1, 'class'),
+    scale: scale,
+    tileScale: 4,
+  });
+
+  var flattened = reduced.map(function(f) {
+    var groups = ee.List(f.get('groups'));
+    var props = f.toDictionary(terrProps);
+    var fid = f.get('feature_id');
+
+    var perClass = groups.map(function(g) {
+      g = ee.Dictionary(g);
+      return ee.Feature(null)
+        .set(props)
+        .set('feature_id', fid)
+        .set('class', g.get('class'))
+        .set('area_km2', g.get('sum'))
+        .set('year', year);
+    });
+    return ee.FeatureCollection(perClass);
+  }).flatten();
+
+  return flattened;
+};
+
+// =============================================================
+// LOOP POR CORTE TERRITORIAL
+// =============================================================
+
+territorialCuts.forEach(function(cut) {
+
+  var zonas = ee.FeatureCollection(cut.asset);
+
+  // Filtrar si tiene filtro definido
+  if (cut.filter) {
+    zonas = zonas.filter(ee.Filter.eq(cut.filter[0], cut.filter[1]));
+  }
+
+  // Agregar feature_id
+  if (cut.featureId) {
+    zonas = zonas.map(function(f) {
+      return f.set('feature_id', f.get(cut.featureId));
+    });
+  } else {
+    var zonasList = zonas.toList(zonas.size());
+    zonas = ee.FeatureCollection(
+      zonasList.map(function(f) {
+        return ee.Feature(f).set('feature_id', zonasList.indexOf(f).add(1));
+      })
+    );
+  }
+
+  // Propiedades a preservar
+  var allProps = cut.props.concat(['feature_id']);
+
+  // Calcular por año
+  var areas = ee.FeatureCollection(
+    years.map(function(year) {
+      return calculateAreaPerYear(zonas, allProps, year);
+    })
+  ).flatten();
+
+  // Columnas de salida
+  var selectors = allProps.concat(['year', 'class', 'area_km2']);
+
+  // Nombre del export
+  var exportName = 'MAPBIOMAS-PY-LULC-COL' + col + '-' + cut.name +
+                   '-v' + version_clasificacion + version_filtro;
+
+  Export.table.toDrive({
+    collection: areas,
+    description: exportName,
+    folder: driverFolder,
+    fileNamePrefix: exportName,
+    fileFormat: 'CSV',
+    selectors: selectors,
+  });
+
+  print('Export registrado: ' + exportName);
+});
+
+// =============================================================
+// VISUALIZACIÓN
+// =============================================================
+
+Map.addLayer(ee.FeatureCollection(territorialCuts[1].asset), {color: 'yellow'}, 'Departamentos');
+Map.centerObject(ee.FeatureCollection(territorialCuts[1].asset), 6);

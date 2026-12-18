@@ -1,0 +1,312 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var plantaciones2 = /* color: #935132 */ee.FeatureCollection(
+        [ee.Feature(
+            ee.Geometry.Point([-56.91511082551502, -27.344650181841367]),
+            {
+              "clase": 9,
+              "system:index": "0"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.90815853974842, -27.35158779805368]),
+            {
+              "clase": 9,
+              "system:index": "1"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.553906151694086, -27.065538774400956]),
+            {
+              "clase": 9,
+              "system:index": "2"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.51802892391088, -27.06599735994973]),
+            {
+              "clase": 9,
+              "system:index": "3"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.763985066127375, -26.26308697571041]),
+            {
+              "clase": 9,
+              "system:index": "4"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.7644496731121, -26.241928958346413]),
+            {
+              "clase": 9,
+              "system:index": "5"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.749515133317175, -26.174162820582747]),
+            {
+              "clase": 9,
+              "system:index": "6"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.80228484180247, -26.228745971652838]),
+            {
+              "clase": 9,
+              "system:index": "7"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.97300208118235, -26.259962555338213]),
+            {
+              "clase": 9,
+              "system:index": "8"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.984846716192116, -26.25888493389773]),
+            {
+              "clase": 9,
+              "system:index": "9"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.97956519998502, -26.27699448005598]),
+            {
+              "clase": 9,
+              "system:index": "10"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.996130522860994, -26.27914937675166]),
+            {
+              "clase": 9,
+              "system:index": "11"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.03166442789029, -26.28168543364073]),
+            {
+              "clase": 9,
+              "system:index": "12"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.0452620212183, -26.26687592685824]),
+            {
+              "clase": 9,
+              "system:index": "13"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.88290209400579, -25.96437503636347]),
+            {
+              "clase": 9,
+              "system:index": "14"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.72915695655579, -25.893964030835622]),
+            {
+              "clase": 9,
+              "system:index": "15"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.738512501599736, -25.901299096081505]),
+            {
+              "clase": 9,
+              "system:index": "16"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.719801411511845, -25.888790605416926]),
+            {
+              "clase": 9,
+              "system:index": "17"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.70920132148499, -25.913381656598915]),
+            {
+              "clase": 9,
+              "system:index": "18"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.70625299944864, -25.907447146319573]),
+            {
+              "clase": 9,
+              "system:index": "19"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.73105806841836, -25.901425019000868]),
+            {
+              "clase": 9,
+              "system:index": "20"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.713806100034574, -25.889920357302454]),
+            {
+              "clase": 9,
+              "system:index": "21"
+            })]),
+    reg10_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_10plantaciones_samples2000-2023_v1"),
+    reg10_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_10plantaciones_samples85-99_v1"),
+    reg11_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_11plantaciones_samples2000-2023_v1"),
+    reg11_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_11plantaciones_samples85-99_v1"),
+    reg12_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_12plantaciones_samples2000-2023_v1"),
+    reg12_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_12plantaciones_samples85-99_v1"),
+    reg13_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_13plantaciones_samples2000-2023_v1"),
+    reg13_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_13plantaciones_samples85-99_v1"),
+    plantaciones1 = 
+    /* color: #935132 */
+    /* shown: false */
+    ee.FeatureCollection([]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+
+/**
+ * MapBiomas Paraguay - Collection 3
+ * Generacion de muestras complementarias de plantacion forestal (clase 9).
+ *
+ * Salida: GENERAL/SAMPLES
+ */
+
+//Modulos
+// módulo de regiones (normaliza Zona_X -> reg_X)
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+// módulo de mosaicos MapBiomas (misma API buildYear/buildCollection)
+var mb = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/01_MapBiomas_mosaics_v3');
+
+//Version out
+var version_samples_out = '1'
+//Region
+var reg_id = 'reg_2'
+
+//Samples
+var fc1 = reg10_85_99.merge(reg11_85_99).merge(reg12_85_99).merge(reg13_85_99)
+var fc2 = reg10_00_23.merge(reg11_00_23).merge(reg12_00_23).merge(reg13_00_23)
+
+var region_col3 = regUtils.loadRegionCol3Fixed();
+Map.addLayer(region_col3, {}, 'Regions PY')
+// Filter the regioesCollection to get the geometry for the current region.
+var limit = region_col3.filterMetadata('reg_id', "equals", reg_id);
+
+var version_mosaico = '2';
+
+//BandNames
+var bandNames = [
+"blue_median", "blue_median_wet", "blue_median_dry", "blue_min", "blue_stdDev","green_median",
+"green_median_dry", "green_median_wet", "green_median_texture","green_min", "green_stdDev",
+"red_median", "red_median_dry", "red_min", "red_median_wet", "red_stdDev","nir_median", 
+"nir_median_dry", "nir_median_wet", "nir_min", "nir_stdDev","swir1_median", 
+"swir1_median_dry", "swir1_median_wet", "swir1_min", "swir1_stdDev","swir2_median", 
+"swir2_median_wet", "swir2_median_dry", "swir2_min", "swir2_stdDev","ndvi_median_dry", 
+"ndvi_median_wet", "ndvi_median", "ndvi_amp", "ndvi_stdDev","ndwi_median", "ndwi_median_dry", 
+"ndwi_median_wet", "ndwi_amp", "ndwi_stdDev","evi2_median", "evi2_median_dry", "evi2_median_wet", 
+"evi2_amp", "evi2_stdDev","savi_median_dry", "savi_median_wet", "savi_median", "savi_stdDev",
+"pri_median_dry", "pri_median", "pri_median_wet", "gcvi_median", "gcvi_median_dry", "gcvi_median_wet",
+"gcvi_stdDev","hallcover_median", "hallcover_stdDev","cai_median", "cai_median_dry", "cai_stdDev",
+"gv_median", "gv_amp", "gv_stdDev","gvs_median", "gvs_median_dry", "gvs_median_wet", "gvs_stdDev",
+"npv_median", "soil_median", "soil_amp", "soil_stdDev","cloud_median", "cloud_stdDev", "shade_median", 
+"shade_stdDev", "ndfi_median", "ndfi_median_dry", "ndfi_median_wet", "ndfi_amp", "ndfi_stdDev",
+"sefi_median", "sefi_stdDev","sefi_median_dry", "wefi_median", "wefi_median_wet", "wefi_amp",
+"wefi_stdDev","slope",
+]
+
+//var years = [1985, 2000 ,2023];
+var years = [
+  1985, 1986, 1987, 1988, 1989, 1990, 1991, 1992,
+  1993, 1994, 1995, 1996, 1997, 1998, 1999,
+  2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007,
+  2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015,
+  2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023,
+  2024];
+
+// var yearsBlock1 = [
+//   1985, 1986, 1987, 1988, 1989, 1990,
+//   1991, 1992, 1993, 1994, 1995, 1996,
+//   1997, 1998];
+
+// var yearsBlock2 = [
+//   1999, 2000, 2001, 2002, 2003, 2004,
+//   2005, 2006, 2007, 2008, 2009, 2010,
+//   2011];
+
+// var yearsBlock3 = [
+//   2012, 2013, 2014, 2015, 2016, 2017,
+//   2018, 2019, 2020, 2021, 2022, 2023,
+//   2024];
+
+// // choose block
+// var years = (block === 1) ? yearsBlock1
+//         : (block === 2) ? yearsBlock2
+//         : yearsBlock3;
+
+// ===============================
+// 2. Definir lado del cuadrado
+// ===============================
+// Lado en metros (ejemplo: 1000 m = 1 km)
+var sideMeters = 50;  
+var halfSide = sideMeters / 2;
+
+// Proyección en metros (Paraguay UTM 21S)
+var proj = ee.Projection('EPSG:32721');
+
+// ===============================
+// 3. Función: punto → cuadrado
+// ===============================
+var pointToSquare = function(feat) {
+  var pt = feat.geometry().centroid(1);
+
+  // cuadrado centrado en el punto
+  var square = pt
+    .buffer(halfSide)   // un círculo
+    .bounds();           // bounding box = cuadrado
+
+  return ee.Feature(square)
+    .copyProperties(feat)
+    .set('class_reference', 9);   // asignar clase
+};
+
+// ===============================
+// 4. Aplicar a cada FeatureCollection
+// ===============================
+var fc1Squares = plantaciones1.map(pointToSquare);
+var fc2Squares = plantaciones2.map(pointToSquare);
+
+var exportsamples = fc2Squares
+// ===============================
+// 5. Mostrar en mapa
+// ===============================
+Map.centerObject(fc1, 9);
+Map.addLayer(fc1Squares, {color: 'red'}, 'FC1 squares');
+Map.addLayer(fc2Squares, {color: 'blue'}, 'FC2 squares');
+
+
+  // LOOP the years
+for (var i_year=0;i_year<years.length; i_year++){
+  var year = years[i_year]; // Extract the region name from the current region's data.
+
+    // =========================================================
+    // NUEVO: mosaico anual vía API de mosaicos de Paraguay
+    // (reemplaza mosaic_year1/2/3 + if/else de años especiales)
+    // =========================================================
+  var mosaic_year = mb.buildYearGapfill(year, {
+    regionGeom: limit.geometry(),
+    versionChaco: version_mosaico,
+    versionBase: '1',
+    bandNames: bandNames,
+    maxGapfillYear: 2023
+  });
+
+    Map.addLayer(mosaic_year.select(['swir1_median', 'nir_median', 'red_median']),
+    {min: 500, max: 4000}, 'Mosaico ' + year,false)
+
+}
+
+//------------------------------------------------------------------
+// Exportar polígonos (Forest Plantation) por región y ventana temporal
+//------------------------------------------------------------------
+
+var windowId = '00-22';  // Colocar aca la ventana correspondiente (etiqueta de la ventana temporal)
+var output_asset = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES'
+
+// Filtrar c09 a la región y agregar propiedades
+var c09_polygons_region = exportsamples
+  .filterBounds(limit.geometry())
+  .map(function (feat) {
+    return feat
+      .set('reg_id', reg_id)      // propiedad con el valor de region_id
+      .set('period', windowId)             // indicar ventana temporal
+      //.set('reference', 9);                    // clase MapBiomas
+  });
+
+print('N° de polígonos c09 en la región:', c09_polygons_region.size());
+
+Export.table.toAsset({
+  collection: c09_polygons_region,
+  description: reg_id + 'plantaciones_samples' + windowId + '_v' + version_samples_out,
+  assetId: output_asset+ '/plantaciones_samples_v'+version_samples_out
+});

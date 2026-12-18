@@ -1,0 +1,425 @@
+/*
+Author: Benitez, Camilo (2025)
+Project: MapBiomas Paraguay
+version: 1.0
+
+Build per-year mosaics from three MapBiomas stacks with guards for empties
+and exceptions for certain years (2000–2003, 2012 => only L7 + Chaco).
+*/
+
+// Build per-year MapBiomas mosaics (AF, AF-L7, CHACO) while:
+// - skipping empties safely (no 0-band images mixed in),
+// - honoring exception years (2000–2003 & 2012 => only AF_L7 + CHACO),
+// - preserving original MapBiomas properties by copying them from a template *source* image.
+
+var ASSETS = {
+  AF:    'projects/nexgenmap/MapBiomas2/LANDSAT/ATLANTICFOREST/mosaics',
+  AF_L7: 'projects/nexgenmap/MapBiomas2/LANDSAT/ATLANTICFOREST/mosaics-landsat-7',
+  CHACO: 'projects/nexgenmap/MapBiomas2/LANDSAT/CHACO/mosaics'
+};
+
+// 90-band schema used by these assets
+var DEFAULT_BANDS = [
+  "blue_median","blue_median_wet","blue_median_dry","blue_min","blue_stdDev","green_median",
+  "green_median_dry","green_median_wet","green_median_texture","green_min","green_stdDev",
+  "red_median","red_median_dry","red_min","red_median_wet","red_stdDev","nir_median",
+  "nir_median_dry","nir_median_wet","nir_min","nir_stdDev","swir1_median",
+  "swir1_median_dry","swir1_median_wet","swir1_min","swir1_stdDev",
+  "swir2_median","swir2_median_wet","swir2_median_dry","swir2_min","swir2_stdDev",
+  "ndvi_median_dry","ndvi_median_wet","ndvi_median","ndvi_amp","ndvi_stdDev",
+  "ndwi_median","ndwi_median_dry","ndwi_median_wet","ndwi_amp","ndwi_stdDev",
+  "evi2_median","evi2_median_dry","evi2_median_wet","evi2_amp","evi2_stdDev",
+  "savi_median_dry","savi_median_wet","savi_median","savi_stdDev",
+  "pri_median_dry","pri_median","pri_median_wet",
+  "gcvi_median","gcvi_median_dry","gcvi_median_wet","gcvi_stdDev",
+  "hallcover_median","hallcover_stdDev",
+  "cai_median","cai_median_dry","cai_stdDev",
+  "gv_median","gv_amp","gv_stdDev",
+  "gvs_median","gvs_median_dry","gvs_median_wet","gvs_stdDev",
+  "npv_median",
+  "soil_median","soil_amp","soil_stdDev",
+  "cloud_median","cloud_stdDev",
+  "shade_median","shade_stdDev",
+  "ndfi_median","ndfi_median_dry","ndfi_median_wet","ndfi_amp","ndfi_stdDev",
+  "sefi_median","sefi_stdDev","sefi_median_dry",
+  "wefi_median","wefi_median_wet","wefi_amp","wefi_stdDev",
+  "slope"
+];
+
+// Exception years: only AF_L7 + CHACO
+function _isExceptionYear(y, extra) {
+  var base = ee.List([2000, 2001, 2002, 2003, 2012]);
+  var ext  = ee.List(extra || []);
+  return base.cat(ext).contains(ee.Number(y));
+}
+
+// Safe Mask & Format
+// Applies .toFloat() and .updateMask() ONLY if bands exist.
+// This replaces your old _maskValid.
+function _maskValid(img, bands) {
+  img = ee.Image(img);
+  return ee.Image(ee.Algorithms.If(
+    img.bandNames().size().gt(0),
+    img.select(bands).toFloat(),
+    ee.Image([])
+  ));
+}
+
+// First *source* image (not mosaic) to preserve properties
+function _getTemplateSource(assetPath, year, extraFilter) {
+  var col = ee.ImageCollection(assetPath).filter(ee.Filter.eq('year', year));
+  if (extraFilter) col = extraFilter(col);
+  col = col.limit(1);  // ensure size is cheap to check
+  return ee.Image(ee.Algorithms.If(col.size().gt(0), col.first(), ee.Image([])));
+}
+
+// Per-asset *mosaic* for a year (or empty if none)
+function _buildAssetMosaic(assetPath, year, extraFilter) {
+  var col = ee.ImageCollection(assetPath).filter(ee.Filter.eq('year', year));
+  if (extraFilter) col = extraFilter(col);
+  return col.mosaic(); // Returns raw mosaic (0 bands if empty, 90 if valid)
+}
+
+//Safe Collection Wrapper
+// If the image is empty (0 bands), it creates an EMPTY Collection.
+function _toSafeCol(img) {
+  img = ee.Image(img);
+  return ee.ImageCollection(ee.Algorithms.If(
+    img.bandNames().size().gt(0),
+    ee.ImageCollection([img]),
+    ee.ImageCollection([])
+  ));
+}
+
+
+// PUBLIC: build one year; preserves properties via template source.
+// params = {
+//   regionGeom: ee.Geometry (required),
+//   versionChaco: '2' (optional; default '2'),
+//   bandNames: DEFAULT_BANDS (optional),
+//   exceptions: [extra years...] (optional)
+// }
+exports.buildYear = function(year, params) {
+  year = ee.Number(year);
+  params = params || {};
+  var geom         = ee.Geometry(params.regionGeom);
+  var versionChaco = params.versionChaco || '2';
+  var bandNames    = params.bandNames || DEFAULT_BANDS;   // <- JS array
+  var exceptions   = _isExceptionYear(year, params.exceptions);
+
+  // STEP A: Collections
+  // AF: exception -> empty col; if not empty  -> year
+  var colAF = ee.ImageCollection(ASSETS.AF).filter(ee.Filter.eq('year', year));
+  colAF = ee.ImageCollection(ee.Algorithms.If(exceptions, ee.ImageCollection([]), colAF));
+
+  // AF_L7: per year
+  var colAFL7 = ee.ImageCollection(ASSETS.AF_L7).filter(ee.Filter.eq('year', year));
+
+  // CHACO: per year + version
+  var colCHACO = ee.ImageCollection(ASSETS.CHACO)
+    .filter(ee.Filter.eq('year', year))
+    .filter(ee.Filter.eq('version', versionChaco));
+
+  // STEP B
+  var mAF    = colAF.mosaic().set('year', year).set('version', versionChaco);
+  var mAFL7  = colAFL7.mosaic().set('year', year).set('version', versionChaco);
+  var mCHACO = colCHACO.mosaic().set('year', year).set('version', versionChaco);
+
+  // STEP C: Format (Select Bands + toFloat)
+  mAF    = _maskValid(mAF,    bandNames);
+  mAFL7  = _maskValid(mAFL7,  bandNames);
+  mCHACO = _maskValid(mCHACO, bandNames);
+
+  // STEP D: Mosaic
+  var mosa = ee.ImageCollection(
+      ee.Algorithms.If(
+        exceptions,
+        _toSafeCol(mAFL7).merge(_toSafeCol(mCHACO)),
+        _toSafeCol(mAF).merge(_toSafeCol(mCHACO))
+      )
+    ).mosaic().set('year', year).set('version', versionChaco);;
+
+  // STEP E: Template Properties
+  var tAF    = ee.Image(ee.Algorithms.If(
+    exceptions,
+    ee.Image([]),
+    ee.ImageCollection(ASSETS.AF).filter(ee.Filter.eq('year', year)).first()
+  ));
+
+  var tAFL7  = ee.ImageCollection(ASSETS.AF_L7).filter(ee.Filter.eq('year', year)).first();
+
+  var tCHACO = ee.ImageCollection(ASSETS.CHACO)
+    .filter(ee.Filter.eq('year', year))
+    .filter(ee.Filter.eq('version', versionChaco))
+    .first();
+
+  // if first() is null, then convert to ee.Image([])
+  tAF   = ee.Image(ee.Algorithms.If(tAF,   tAF,   ee.Image([])));
+  tAFL7 = ee.Image(ee.Algorithms.If(tAFL7, tAFL7, ee.Image([])));
+  tCHACO= ee.Image(ee.Algorithms.If(tCHACO,tCHACO,ee.Image([])));
+
+  var template = ee.Image(ee.Algorithms.If(
+    exceptions,
+    ee.Algorithms.If(tAFL7.bandNames().size().gt(0), tAFL7,
+      ee.Algorithms.If(tCHACO.bandNames().size().gt(0), tCHACO, ee.Image([]))
+    ),
+    ee.Algorithms.If(tAF.bandNames().size().gt(0), tAF,
+      ee.Algorithms.If(tAFL7.bandNames().size().gt(0), tAFL7,
+        ee.Algorithms.If(tCHACO.bandNames().size().gt(0), tCHACO, ee.Image([]))
+      )
+    )
+  ));
+
+  mosa = ee.Image(ee.Algorithms.If(
+    template.bandNames().size().gt(0),
+    mosa.copyProperties(
+      template,
+      template.propertyNames().remove('system:footprint')
+    ),
+    mosa
+  ));
+
+  return mosa.clip(geom).set('year', year).set('version', versionChaco);
+};
+
+
+// PUBLIC: build collection (one image per year)
+exports.buildCollection = function(params) {
+  params = params || {};
+  var years = ee.List(params.years);
+  return ee.ImageCollection(years.map(function(y) {
+    return exports.buildYear(ee.Number(y), params);
+  }));
+};
+
+
+// =========================
+// NUEVO EXPORT: Gapfill sobre Paraguay mosaics-2 (base) usando buildYear() original como relleno
+// Misma lógica que el módulo original: col -> mosaic -> _maskValid(DEFAULT_BANDS) -> template -> copyProperties(remove footprint)
+// Gapfill solo hasta 2023; 2024-2025 se retienen del base.
+// =========================
+
+var BASE_ASSETS = {
+  PY_MOSAICS2: 'projects/mapbiomas-mosaics/assets/LANDSAT/LULC/PARAGUAY/mosaics-2'
+};
+
+// Colección base por año (+ versionBase si corresponde)
+function _getBaseCol(year, versionBase) {
+  year = ee.Number(year);
+
+  var col = ee.ImageCollection(BASE_ASSETS.PY_MOSAICS2)
+    .filter(ee.Filter.eq('year', year));
+
+  // Si querés ser explícito con versión, filtramos acá.
+  // (Si el asset no tuviera 'version', esto lo vacía; pero vos afirmaste que sí y es consistente.)
+  if (versionBase !== null && versionBase !== undefined) {
+    col = col.filter(ee.Filter.eq('version', versionBase));
+  }
+
+  return col;
+}
+
+// Construye el mosaico base anual con el mismo patrón que el original:
+// - mBaseRaw: col.mosaic()
+// - mBase: _maskValid(mBaseRaw, DEFAULT_BANDS)
+// - tBase: col.first() como template para propiedades
+function _buildBaseYear(year, versionBase, bandNames) {
+  bandNames = bandNames || DEFAULT_BANDS;
+
+  var col = _getBaseCol(year, versionBase);
+  var mRaw = col.mosaic(); // 1:1 o no, esto es el patrón MapBiomas
+  var m    = _maskValid(mRaw, bandNames).set('year', year).set('version', versionBase);
+
+  var t = ee.Image(ee.Algorithms.If(col.size().gt(0), col.first(), ee.Image([])));
+
+  return {
+    mosaic: m,        // ya armonizado (90 bandas) o vacío
+    template: t       // imagen fuente para copyProperties
+  };
+}
+
+
+// PUBLIC: build one year gapfill (base + fill) con copyProperties como el original
+// params:
+// {
+//   regionGeom: ee.Geometry (required),
+//   versionBase: '1' (required/explicit recommended),
+//   versionChaco: '2' (required/explicit recommended),
+//   maxGapfillYear: 2023 (optional default 2023),
+//   bandNames: DEFAULT_BANDS (optional; por defecto DEFAULT_BANDS)
+// }
+exports.buildYearGapfill = function(year, params) {
+  year = ee.Number(year);
+  params = params || {};
+
+  var geom           = ee.Geometry(params.regionGeom);
+  var versionBase    = params.versionBase;              // explícito (recomendado)
+  var versionChaco   = params.versionChaco || '2';      // fill
+  var bandNames      = params.bandNames || DEFAULT_BANDS;
+  var maxGapfillYear = ee.Number(params.maxGapfillYear || 2023);
+
+  var doGapfill = year.lte(maxGapfillYear);
+
+  // A) BASE (Paraguay mosaics-2) con patrón original
+  var basePack = _buildBaseYear(year, versionBase, bandNames);
+  var mBase = ee.Image(basePack.mosaic).set('source', 'PY_mosaics-2');
+  var tBase = ee.Image(basePack.template);
+
+  // B) FILL: buildYear() original del módulo (solo hasta maxGapfillYear)
+  //    buildYear ya tiene su propia lógica de exceptions/guards y clip, etc.
+  var paramsFill = params;
+  paramsFill.versionChaco = versionChaco;
+
+  var fillRaw = ee.Image(ee.Algorithms.If(
+    doGapfill,
+    exports.buildYear(year, paramsFill),
+    ee.Image([])
+  ));
+
+  // Armonizamos el fill exactamente igual: _maskValid(..., DEFAULT_BANDS)
+  var mFill = _maskValid(fillRaw, bandNames).set('source', 'module_fill');
+
+  // =====================
+  // C) GAPFILL (FIX DEFINITIVO)
+  // Rellena donde BASE está masked (hueco) usando FILL donde FILL tiene datos.
+  // Maneja casos: base vacío, fill vacío, y años donde no aplica gapfill.
+  // =====================
+
+  var baseOk = mBase.bandNames().size().gt(0);
+  var fillOk = mFill.bandNames().size().gt(0);
+
+  // Máscaras consistentes (si tus agujeros son iguales en todas las bandas, min() los representa perfecto)
+  var baseMask = ee.Image(ee.Algorithms.If(
+    baseOk,
+   mBase.mask().reduce(ee.Reducer.min()),   // 1=dato, 0=hueco
+    ee.Image(0)
+  ));
+
+  var fillMask = ee.Image(ee.Algorithms.If(
+    fillOk,
+    mFill.mask().reduce(ee.Reducer.min()),   // 1=dato, 0=hueco
+    ee.Image(0)
+  ));
+
+  var doFill = doGapfill.and(fillOk);
+
+  // Caso 1: base existe
+  //   - si gapfill aplica: llenar explícitamente huecos del base con fill
+  //   - si no aplica: devolver base tal cual
+  // Caso 2: base no existe
+  //   - si fill existe: devolver fill
+  //   - si no: imagen vacía
+  var out = ee.Image(ee.Algorithms.If(
+   baseOk,
+   ee.Image(ee.Algorithms.If(
+      doFill,
+      (function() {
+        var gap      = baseMask.not();          // 1=donde base está vacío
+        var canFill  = gap.and(fillMask);       // 1=donde base vacío y fill tiene dato
+  
+        // 'where' no escribe sobre píxeles enmascarados: des-enmascaramos temporalmente
+       var baseTmp  = mBase.unmask(0);
+       var fillTmp  = mFill.unmask(0);
+  
+       // Copia valores del fill SOLO donde corresponde
+       var merged   = baseTmp.where(canFill, fillTmp);
+  
+       // Máscara final: donde exista base o fill (evita 0 “inventado”)
+       var outMask  = baseMask.or(fillMask);
+  
+       return merged.updateMask(outMask);
+     })(),
+      mBase
+    )),
+    ee.Image(ee.Algorithms.If(fillOk, mFill, ee.Image([])))
+  ))
+  .set('year', year)
+  .set('gapfill', 1)
+  .set('gapfillApplied', doGapfill)
+    .set('version_base', versionBase)
+  .set('version_fill', versionChaco)
+  .set('version', versionBase);
+
+
+  // D) Template properties (igual que tu Step E):
+  //    Preferimos base si existe, sino fillRaw
+  var template = ee.Image(ee.Algorithms.If(
+    tBase.bandNames().size().gt(0), tBase,
+    ee.Algorithms.If(fillRaw.bandNames().size().gt(0), fillRaw, ee.Image([]))
+  ));
+
+  out = ee.Image(ee.Algorithms.If(
+    template.bandNames().size().gt(0),
+    out.copyProperties(template, template.propertyNames().remove('system:footprint')),
+    out
+  ));
+
+  return out.clip(geom).set('year', year);
+};
+
+
+// PUBLIC: build collection final 1985–2025
+// - 1985–2023: gapfill base <- módulo
+// - 2024–2025: base tal cual (porque doGapfill=false)
+exports.buildColGapfill = function(params) {
+  params = params || {};
+
+  var startYear = ee.Number(params.startYear || 1985);
+  var endYear   = ee.Number(params.endYear   || 2025);
+
+  var years = ee.List.sequence(startYear, endYear);
+
+  return ee.ImageCollection(
+    years.map(function(y) {
+      return exports.buildYearGapfill(ee.Number(y), params);
+    })
+  );
+};
+
+// Permite:
+// - buildGapfill(year, params)  -> ee.Image
+// - buildGapfill(params)        -> ee.ImageCollection
+exports.buildGapfill = function(yearOrParams, maybeParams) {
+
+  // Caso: solo params → colección
+  if (maybeParams === null || maybeParams === undefined) {
+    var paramsOnly = yearOrParams || {};
+    return exports.buildColGapfill(paramsOnly);
+  }
+
+  // Caso: year + params → imagen anual
+  var year = ee.Number(yearOrParams);
+  var paramsYear = maybeParams || {};
+
+  return exports.buildYearGapfill(year, paramsYear);
+};
+
+
+
+exports.BASE_ASSETS = BASE_ASSETS;
+exports.DEFAULT_BANDS = DEFAULT_BANDS;
+exports.ASSETS = ASSETS;
+
+
+//Example
+
+/*
+var mod = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/01_MapBiomas_mosaics_v3');
+
+var col = mod.buildColGapfill({
+  regionGeom: table,
+  versionBase: '1',
+  versionChaco: '2',
+  maxGapfillYear: 2023
+});
+
+var vis = {
+  bands: ['swir1_median','nir_median','red_median'],
+  gain: [0.08, 0.06, 0.2],
+  gamma: 0.85
+};
+
+var img2023 = col.filter(ee.Filter.eq('year', 2023))//.first();
+Map.addLayer(img2023, vis, 'Gapfill 2023');
+*/
+

@@ -1,0 +1,780 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    gisd301 = ee.Image("projects/sat-io/open-datasets/GISD30_1985_2020");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_3 - URBAN FILTER (URB)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Corrección urbana usando gisd30 (Global Impervious Surface
+//  Dataset, categorías 1-8 según año de urbanización).
+//
+//  Estrategia (Bloques 1 + 2 + 3):
+//
+//  BLOQUE 1 - Corrección urbana estándar (Opciones A + C):
+//    Para cada pixel donde gisd30 indica urbano acumulativo
+//    (desde su año de "startYear" hasta el año actual),
+//    reemplazar por clase 22 (Área sin vegetación) SOLO SI:
+//      → Opción A: la clase actual es "convertible": 15 (pastura),
+//        18 (agricultura), o 22 (ya urbana). NO tocar bosques,
+//        humedales, plantaciones, agua.
+//      → Opción C: además exigir que el clasificador RF haya
+//        marcado el pixel como urbano en >=N años cualesquiera
+//        de la serie (RF_SUPPORT_MIN_YEARS = 5 por default).
+//        Filtra falsos positivos donde gisd30 dice urbano pero
+//        el RF nunca lo vio.
+//
+//  BLOQUE 2 - Filtro de conectividad post-urban (Opción D):
+//    SOLO sobre clase 22. Píxeles urbanos en parches muy pequeños
+//    (< 6 conectados, ~0.5 ha) se reemplazan por la moda focal 9×9
+//    en vez de enmascararse.
+//
+//  BLOQUE 3 - Estabilización urbana por Google Open Buildings:
+//    Enfoque conceptual: la clase 22 tiene dos comportamientos
+//    temporales distintos según su origen.
+//      - 22 natural (afloramientos, playas, salares): dinámica
+//        interanual, oscilaciones legítimas con clima.
+//      - 22 antrópica (urbano, infraestructura): irreversible
+//        una vez consolidada, no vuelve a natural.
+//    Este bloque identifica píxeles de alta probabilidad urbana
+//    (dentro de máscara Open Buildings + historia como 22 >=15
+//    años en el RF) y los estabiliza a 22 en los años donde el
+//    RF los confunde con [12, 15, 18].
+//    Los demás píxeles no se tocan y se confía en los filtros
+//    temporales downstream para pulir residuos.
+//    Fuente: Google Open Buildings V3 con buffer 30m, misma
+//    fuente que validó el equipo urbano MapBiomas PY.
+//
+//    Este bloque identifica píxeles de alta probabilidad urbana
+//    combinando tres condiciones (A: clase actual convertible,
+//    B: historia como 22 en el RF, C: máscara externa) evaluadas
+//    en 4 zonas según qué fuente externa confirma:
+//      - Zona 1: Google ∩ gisd30 (más segura, umbral menor)
+//      - Zona 2: solo Google (asentamientos informales)
+//      - Zona 3: solo gisd30 (Google falla detectar)
+//      - Zona 4: post-2020, solo Google (regla estricta previa)
+//    Los umbrales de B varían por zona para reflejar la confianza
+//    disponible en cada caso.
+//
+//  Input:  Paraguay_Col3_step3_2_spatial1_v9
+//          (40 bandas classification_1985..classification_2025)
+//
+//  Output: Paraguay_Col3_step3_3_urban_v9
+//          (40 bandas classification_YYYY con clase 22 corregida)
+//
+//  Notas sobre agresividad:
+//    - El legacy step3_3_1 aplicaba corrección urbana SIN
+//      condicionar en clase previa → convertía bosques,
+//      humedales, agua en clase 22 donde gisd30 marcaba urbano.
+//      Opción A elimina ese problema.
+//    - El legacy aplicaba filtro de conectividad a TODAS las
+//      clases post-urban → agresivo y redundante (step3_2 upstream
+//      y step3_14 downstream ya hacen filtro espacial). Acá se
+//      aplica SOLO a clase 22 (objetivo directo del URB).
+//    - Opción D asegura que no quedan huecos en el asset.
+//    - Bloque 3 acotado temporalmente evita sobre-corregir píxeles
+//      urbanizados en años recientes.
+//
+//  Correcciones aplicadas tras evaluación visual iterativa:
+//    - Opción B inicial: categorías 1 y 2 de gisd30 se DESCARTARON
+//      por falsos positivos masivos en peri-urbano de Gran Asunción.
+//    - Categoría 1 REINTEGRADA posteriormente: verificación visual
+//      con standalone_inspeccion_gisd30 mostró buena precisión sobre
+//      cascos históricos reales. Los pocos falsos positivos rurales
+//      son descartados por Opción C (RF support).
+//    - Categoría 2 sigue descartada.
+//    - Buffer removido: el focalMax de 30m amplificaba los falsos
+//      positivos residuales de gisd30. Sin buffer, las manchas
+//      urbanas quedan más acotadas.
+//    - Opción C aplicada con umbral 5 años: requiere que el RF
+//      haya visto urbano al menos 5 años en la serie 1985-2025
+//      antes de aceptar la corrección de gisd30.
+//    - Bloque 3 backfill (versión anterior): se implementó para
+//      atacar el problema del casco de Asunción no capturado por
+//      gisd30. Con la reintegración de cat 1 se volvió redundante
+//      y fue REEMPLAZADO por el Bloque 3 actual (estabilización
+//      urbana con Open Buildings). El nuevo bloque ataca un
+//      problema distinto y complementario: la estabilización
+//      estructural de urbano antrópico consolidado.
+//
+//  Refinamientos futuros:
+//    - Bajar RF_SUPPORT_MIN_YEARS a 3 si el filtro es muy estricto
+//      (perdemos crecimiento urbano legítimo tardío).
+//    - Reintroducir buffer con radius 15m si se ven agujeros en
+//      zonas urbanas reales.
+//    - Ajustar B_UMBRAL_INTERSECCION, B_UMBRAL_UNA_FUENTE,
+//      B_UMBRAL_POST2020 según evaluación visual por zona:
+//      bajar si son muy conservadores, subir si son agresivos.
+//    - Ajustar OB_CONFIDENCE_MIN según evaluación visual:
+//      subir a 0.75 si aparecen falsos positivos (silos, tanques).
+//    - Considerar agregar vías principales (MOPC/OSM) a la máscara
+//      Open Buildings si se ven huecos en rutas rurales urbanas.
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_2_spatial1_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_3_urban_v' + versao_out;
+
+// Clase objetivo del filtro urbano
+var URBAN_CLASS = 22;
+
+// Clases convertibles a urbano (Opción A)
+// Solo estos píxeles pueden ser reasignados a 22 por el filtro.
+// Se excluyen naturales (3, 4, 6, 11, 12), plantaciones (9) y agua (26).
+var CONVERTIBLE_CLASSES = [15, 18, 22];
+
+// Umbral de consistencia temporal RF (Opción C)
+// Para aceptar la corrección de gisd30, el clasificador RF debe
+// haber marcado el pixel como urbano en al menos N años cualesquiera
+// de la serie 1985-2025. Filtra falsos positivos donde gisd30 dice
+// urbano pero el RF nunca lo vio (probablemente ruido del producto).
+var RF_SUPPORT_MIN_YEARS = 5;
+
+// Parámetros del filtro de conectividad post-urban
+var min_connect_pixel = 6;    // ≈ 0.5 ha, convención Chaco Col5
+var connectedness     = 8;    // 8-connectivity (diagonales cuentan)
+var kernelRadius      = 4;    // kernel focal 9×9
+
+// ============================================================
+//  BLOQUE 3 - ESTABILIZACIÓN URBANA (lógica de 4 zonas)
+// ============================================================
+// Enfoque conceptual: la clase 22 tiene dos comportamientos temporales:
+//   - 22 natural: dinámica interanual, oscila con estaciones
+//   - 22 antrópica: irreversible una vez consolidada
+//
+// El filtro identifica y estabiliza píxeles de 22 antrópica usando
+// la evaluación cruzada de tres fuentes:
+//   - Clase actual del RF (Condición A: convertible)
+//   - Historia temporal del RF como 22 (Condición B: consecutiva)
+//   - Máscaras externas: Google Open Buildings y gisd30 (Condición C)
+//
+// LÓGICA DE 4 ZONAS DE APLICACIÓN
+//
+// Zona 1 - Google ∩ gisd30 (años 1985-2020):
+//   Ambas fuentes externas confirman. Es la zona más segura.
+//   Aplica: A + B (umbral N=15) + C(intersección)
+//
+// Zona 2 - Google fuera de gisd30 (años 1985-2020):
+//   Solo Google confirma (asentamientos que gisd30 no mapeó).
+//   Aplica: A + B (umbral N=20, más estricto) + C(Google solo)
+//
+// Zona 3 - gisd30 fuera de Google (años 1985-2020):
+//   Solo gisd30 confirma (píxeles urbanos que Google no detectó).
+//   Aplica: A + B (umbral N=20, más estricto) + C(gisd30 solo)
+//
+// Zona 4 - Post-2020 (años 2021-2025, solo Google):
+//   gisd30 no cubre. Solo Google como fuente externa.
+//   Regla estricta: B basada en años PREVIOS al año evaluado.
+//   Aplica: A + B_previa(N=10 consecutivos antes de Y) + C(Google)
+//
+// Todos los brackets de gisd30 se aceptan: 1, 2, 3, 4, 5, 6, 7, 8
+// Los píxeles fuera de las 4 zonas se dejan intactos.
+var STABILIZE_URBAN_ENABLE     = true;
+var OB_CONFIDENCE_MIN          = 0.65;
+var OB_BUFFER_METERS           = 30;
+var CONFUSORAS_CLASSES         = [12, 15, 18];
+
+// Umbrales de Condición B por zona
+var B_UMBRAL_INTERSECCION      = 15;   // Zona 1: Google ∩ gisd30
+var B_UMBRAL_UNA_FUENTE        = 20;   // Zonas 2 y 3: solo una fuente externa
+var B_UMBRAL_POST2020          = 10;   // Zona 4: consecutivos previos al año Y
+
+// Año límite de cobertura gisd30
+var GISD30_MAX_YEAR            = 2020;
+
+// Años a procesar
+var years = ee.List.sequence(1985, 2025).map(function(y){
+  return ee.Number(y).int();
+});
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// Palette
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {min: 0, max: 69, palette: palettes.get('classification9'), format: 'png'};
+
+
+// ============================================================
+//  2. CARGA DEL INPUT
+// ============================================================
+var classification = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Bandas del input:', classification.bandNames());
+
+// Proyección de referencia (para alinear todo)
+var proj = classification.select('classification_2020').projection();
+
+
+// ============================================================
+//  3. RF SUPPORT MASK (Opción C - consistencia temporal)
+// ============================================================
+// Cuenta cuántos años (cualesquiera, no consecutivos) el pixel
+// fue clase 22 en el input step3_2. Solo los píxeles que superen el
+// umbral RF_SUPPORT_MIN_YEARS pueden ser reasignados a 22 por
+// el filtro urbano.
+//
+// Rationale: gisd30 tiene falsos positivos donde el RF nunca vio
+// urbano. Requiriendo apoyo del clasificador se filtra ese ruido
+// del producto global.
+var count22 = ee.ImageCollection(
+  years.map(function(y){
+    y = ee.Number(y);
+    var band = ee.String('classification_').cat(y.format('%d'));
+    return classification.select(band).eq(URBAN_CLASS).rename('is_urban');
+  })
+).sum();
+
+var rfSupport = count22.gte(RF_SUPPORT_MIN_YEARS);
+
+print('RF support: pixeles urbanos en al menos ' + RF_SUPPORT_MIN_YEARS + ' años');
+
+
+// ============================================================
+//  4. gisd30 - PROCESAMIENTO DE INTERVALOS
+// ============================================================
+// gisd30 categorías:
+//   1: Before 1985     -> tratado como startYear 1985
+//   2: 1985-1990       -> startYear 1985
+//   3: 1990-1995       -> startYear 1990
+//   4: 1995-2000       -> startYear 1995
+//   5: 2000-2005       -> startYear 2000
+//   6: 2005-2010       -> startYear 2005
+//   7: 2010-2015       -> startYear 2010
+//   8: 2015-2020       -> startYear 2015
+// (2020-2025 no cubierto por gisd30 - se asume urbano estable
+//  desde 2015)
+var gisd30 = ee.Image('projects/sat-io/open-datasets/GISD30_1985_2020');
+
+// Cada pixel almacena el año en que se volvió urbano.
+// Default 9999 = no urbano según gisd30.
+//
+// Categoría 1 (Before 1985): REINTEGRADA tras verificación visual
+// (imagen del script standalone_inspeccion_gisd30 sobre Gran Asunción
+// y Chaco central). Cat 1 marca correctamente cascos históricos y la
+// mayoría del ruido rural es descartado por Opción C (RF support).
+//
+// Categoría 2 (1985-1990): SIGUE DESCARTADA. Genera falsos positivos
+// masivos en peri-urbano de Gran Asunción sin apoyo consistente del RF.
+var startYear = ee.Image(9999)
+  .where(gisd30.eq(1), 1985)     // REINTEGRADA - buena precisión validada
+  // .where(gisd30.eq(2), 1985)  // DESCARTADA - falsos positivos peri-urbanos
+  .where(gisd30.eq(3), 1990)
+  .where(gisd30.eq(4), 1995)
+  .where(gisd30.eq(5), 2000)
+  .where(gisd30.eq(6), 2005)
+  .where(gisd30.eq(7), 2010)
+  .where(gisd30.eq(8), 2015)
+  .reproject(proj);
+
+// Solo considerar píxeles con categorías aceptadas: 1 y 3-8
+var gisdValid = gisd30.eq(1).or(gisd30.gte(3));
+
+// Máscara urbana acumulativa hasta el año Y
+//
+// Corrección 2: buffer removido (era focalMax 30m).
+// En evaluación visual el buffer amplificaba los falsos positivos
+// de gisd30 propagándolos a vecinos, empeorando la sobre-inflación
+// de la clase urbana. Sin buffer las manchas urbanas quedan más
+// acotadas a lo que gisd30 efectivamente marca.
+// Si en evaluación posterior se ven agujeros en zonas urbanas reales,
+// reintroducir con radius 15m como paso intermedio.
+function urbanMaskForYear(y){
+  y = ee.Number(y);
+  return startYear.lte(y).and(gisdValid);
+}
+
+
+// ============================================================
+//  5. HELPERS
+// ============================================================
+// Máscara booleana para una lista de clases
+function getClassMask(image, classList){
+  return image.remap(classList, ee.List.repeat(1, classList.length), 0).eq(1);
+}
+
+
+// ============================================================
+//  6. CORRECCIÓN URBANA POR AÑO (OPCIÓN A + C)
+// ============================================================
+// Reemplaza por 22 SOLO donde:
+//   - gisd30 indica urbano acumulativo en ese año (base)
+//   - la clase actual es convertible (15/18/22)     (Opción A)
+//   - el RF confirmó urbano en >=N años de la serie (Opción C)
+function applyUrbanConstraintPerYear(imgMB, y){
+  y = ee.Number(y);
+  var band = ee.String('classification_').cat(y.format('%d'));
+  var cls  = imgMB.select(band);
+
+  var maskUrban       = urbanMaskForYear(y);
+  var convertibleMask = getClassMask(cls, CONVERTIBLE_CLASSES);
+
+  // Combinación de las tres condiciones
+  var applyMask = maskUrban.and(convertibleMask).and(rfSupport);
+  var corrected = cls.where(applyMask, URBAN_CLASS);
+
+  return corrected.rename(band);
+}
+
+
+// ============================================================
+//  7. FILTRO DE CONECTIVIDAD POST-URBAN (OPCIÓN D)
+// ============================================================
+// Solo actúa sobre la clase 22. Los píxeles urbanos en parches
+// muy pequeños (<11 conectados) se reemplazan por la moda focal
+// 9×9. Otras clases no se tocan (step3_2 upstream y step3_14 downstream
+// se encargan del filtro espacial general).
+function cleanupUrbanPatchesPerYear(imgMB, y){
+  y = ee.Number(y);
+  var band = ee.String('classification_').cat(y.format('%d'));
+  var cls  = imgMB.select(band).reproject({crs: proj});
+
+  // Máscara de píxeles clase 22
+  var isUrban = cls.eq(URBAN_CLASS);
+
+  // Conteo de píxeles conectados (por clase)
+  var count = cls.connectedPixelCount({
+    maxSize: 256,
+    eightConnected: (connectedness === 8)
+  });
+
+  // Píxeles urbanos que forman parches pequeños
+  var smallUrbanPatches = isUrban.and(count.lt(min_connect_pixel));
+
+  // Moda focal 9×9
+  var modeImage = cls.focalMode(kernelRadius, 'square', 'pixels');
+
+  // Opción D: reasignar con moda focal en vez de enmascarar
+  // Solo actúa sobre parches urbanos pequeños; el resto queda intacto.
+  var cleaned = cls.where(smallUrbanPatches, modeImage);
+
+  return cleaned.rename(band);
+}
+
+
+// ============================================================
+//  8. APLICACIÓN POR AÑO
+// ============================================================
+// Paso 1: corrección urbana con Opción A + C
+var classification_urban_fixed = ee.ImageCollection(
+  years.map(function(y){
+    return applyUrbanConstraintPerYear(classification, y);
+  })
+).toBands();
+
+classification_urban_fixed = classification_urban_fixed.rename(
+  years.map(function(y){
+    return ee.String('classification_').cat(ee.Number(y).format('%d'));
+  })
+);
+
+// Paso 2: limpieza de parches urbanos con Opción D
+var classification_filtered = ee.ImageCollection(
+  years.map(function(y){
+    return cleanupUrbanPatchesPerYear(classification_urban_fixed, y);
+  })
+).toBands();
+
+classification_filtered = classification_filtered.rename(
+  years.map(function(y){
+    return ee.String('classification_').cat(ee.Number(y).format('%d'));
+  })
+);
+
+
+// ============================================================
+//  9. BLOQUE 3 - ESTABILIZACIÓN URBANA con lógica de 4 zonas
+// ============================================================
+// Aplica las tres condiciones A + B + C por año y pixel, con
+// umbrales de B específicos según la zona:
+//
+//   Zona 1 (Google ∩ gisd30, años ≤2020): umbral estándar
+//   Zona 2 (solo Google, años ≤2020): umbral estricto
+//   Zona 3 (solo gisd30, años ≤2020): umbral estricto
+//   Zona 4 (post-2020, solo Google): regla previa estricta
+//
+// Todas las zonas verifican Condición A (clase convertible) y
+// una forma de Condición B (historia como 22 en el RF, medida
+// como tramo consecutivo más largo).
+//
+// Fuera de las 4 zonas los píxeles no se tocan.
+if (STABILIZE_URBAN_ENABLE) {
+
+  // ---- Paso 3.1: máscara Google Open Buildings ----
+  var openBuildings = ee.FeatureCollection(
+    'GOOGLE/Research/open-buildings/v3/polygons'
+  ).filter(ee.Filter.gte('confidence', OB_CONFIDENCE_MIN));
+
+  var openBuildingsRaster = openBuildings
+    .map(function(f) { return f.buffer(OB_BUFFER_METERS); })
+    .reduceToImage({
+      properties: ['confidence'],
+      reducer: ee.Reducer.first()
+    })
+    .gt(0)
+    .unmask(0)
+    .reproject({crs: proj, scale: 30});
+
+  var googleMask = openBuildingsRaster.rename('google_mask');
+
+  // ---- Paso 3.2: máscara gisd30 (todos los brackets aceptados) ----
+  // gisd30 ya está cargado en el Bloque 1. gisdValid ya incluye cat 1
+  // (reintegrada) + cat 3-8. Reintegramos cat 2 acá para el Bloque 3.
+  var gisd30Full = gisd30.eq(1)
+    .or(gisd30.eq(2))
+    .or(gisd30.gte(3))
+    .rename('gisd30_full');
+
+  // ---- Paso 3.3: métrica temporal consecutiva (Condición B) ----
+  // Tramo consecutivo más largo como 22 en el input original.
+  var yearsList = ee.List(years);
+  var initialState = ee.Dictionary({
+    currentRun: ee.Image.constant(0),
+    maxRun:     ee.Image.constant(0)
+  });
+
+  var finalState = ee.Dictionary(yearsList.iterate(function(year, state) {
+    state = ee.Dictionary(state);
+    var currentRun = ee.Image(state.get('currentRun'));
+    var maxRun     = ee.Image(state.get('maxRun'));
+    var band = ee.String('classification_').cat(ee.Number(year).format('%d'));
+    var is22 = classification.select(band).eq(URBAN_CLASS);
+    var newCurrentRun = is22.multiply(currentRun.add(1));
+    var newMaxRun     = maxRun.max(newCurrentRun);
+    return ee.Dictionary({
+      currentRun: newCurrentRun,
+      maxRun:     newMaxRun
+    });
+  }, initialState));
+
+  var maxConsecutive22 = ee.Image(finalState.get('maxRun'))
+    .rename('max_consecutive_22');
+
+  // ---- Paso 3.4: definición de las 4 zonas (booleanas) ----
+  var zonaInterseccion = googleMask.eq(1).and(gisd30Full.eq(1))
+    .rename('zona_1_interseccion');
+
+  var zonaGoogleSolo   = googleMask.eq(1).and(gisd30Full.eq(0))
+    .rename('zona_2_google_solo');
+
+  var zonaGisd30Solo   = googleMask.eq(0).and(gisd30Full.eq(1))
+    .rename('zona_3_gisd30_solo');
+
+  // Zona 4 se calcula por año dentro del loop (requiere años previos al Y)
+
+  // ---- Paso 3.5: helper para calcular años consecutivos previos a Y ----
+  // Para cada año Y, calcula por pixel cuántos años consecutivos previos
+  // fueron 22 en el input original. Usado en Zona 4.
+  var consecutivePreviousFor = function(year) {
+    year = ee.Number(year);
+    var previousYears = ee.List.sequence(1985, year.subtract(1));
+
+    var state = ee.Dictionary({
+      currentRun: ee.Image.constant(0),
+      maxRun:     ee.Image.constant(0)
+    });
+
+    var result = ee.Dictionary(previousYears.iterate(function(y, s) {
+      s = ee.Dictionary(s);
+      var currentRun = ee.Image(s.get('currentRun'));
+      var maxRun     = ee.Image(s.get('maxRun'));
+      var band = ee.String('classification_').cat(ee.Number(y).format('%d'));
+      var is22 = classification.select(band).eq(URBAN_CLASS);
+      var newCurrentRun = is22.multiply(currentRun.add(1));
+      var newMaxRun     = maxRun.max(newCurrentRun);
+      return ee.Dictionary({
+        currentRun: newCurrentRun,
+        maxRun:     newMaxRun
+      });
+    }, state));
+
+    return ee.Image(result.get('maxRun'));
+  };
+
+  // ---- Paso 3.6: máscara de clases convertibles (Condición A) ----
+  var isConvertibleClass = function(cls) {
+    return getClassMask(cls, CONFUSORAS_CLASSES);
+  };
+
+  // ---- Paso 3.7: aplicación por año con lógica de 4 zonas ----
+  var classification_stabilized = ee.ImageCollection(
+    years.map(function(y){
+      y = ee.Number(y);
+      var band = ee.String('classification_').cat(y.format('%d'));
+      var cls  = classification_filtered.select(band);
+
+      // Condición A: clase actual convertible
+      var A = isConvertibleClass(cls);
+
+      // Zona 1: intersección Google ∩ gisd30 (años ≤ 2020)
+      var esZona1Aplicable = ee.Image(ee.Algorithms.If(
+        y.lte(GISD30_MAX_YEAR),
+        ee.Image(1),
+        ee.Image(0)
+      ));
+      var pasaZona1 = A
+        .and(maxConsecutive22.gte(B_UMBRAL_INTERSECCION))
+        .and(zonaInterseccion.eq(1))
+        .and(esZona1Aplicable);
+
+      // Zona 2: Google fuera de gisd30 (años ≤ 2020, umbral más estricto)
+      var pasaZona2 = A
+        .and(maxConsecutive22.gte(B_UMBRAL_UNA_FUENTE))
+        .and(zonaGoogleSolo.eq(1))
+        .and(esZona1Aplicable);
+
+      // Zona 3: gisd30 fuera de Google (años ≤ 2020, umbral más estricto)
+      var pasaZona3 = A
+        .and(maxConsecutive22.gte(B_UMBRAL_UNA_FUENTE))
+        .and(zonaGisd30Solo.eq(1))
+        .and(esZona1Aplicable);
+
+      // Zona 4: años post-2020, dentro de Google, con años consecutivos
+      // previos al año Y como 22
+      var esZona4Aplicable = ee.Image(ee.Algorithms.If(
+        y.gt(GISD30_MAX_YEAR),
+        ee.Image(1),
+        ee.Image(0)
+      ));
+
+      var prevConsecutive = ee.Image(ee.Algorithms.If(
+        y.gt(GISD30_MAX_YEAR),
+        consecutivePreviousFor(y),
+        ee.Image.constant(0)
+      ));
+
+      var pasaZona4 = A
+        .and(prevConsecutive.gte(B_UMBRAL_POST2020))
+        .and(googleMask.eq(1))
+        .and(esZona4Aplicable);
+
+      // Combinación final: pasa cualquiera de las 4 zonas
+      var pasaAlguna = pasaZona1.or(pasaZona2).or(pasaZona3).or(pasaZona4);
+
+      var corrected = cls.where(pasaAlguna, URBAN_CLASS);
+
+      return corrected.rename(band);
+    })
+  ).toBands();
+
+  classification_filtered = classification_stabilized.rename(
+    years.map(function(y){
+      return ee.String('classification_').cat(ee.Number(y).format('%d'));
+    })
+  );
+
+  print('Estabilización urbana ACTIVA (4 zonas):');
+  print('- Zona 1 (Google ∩ gisd30, años ≤' + GISD30_MAX_YEAR + '):',
+        'umbral', B_UMBRAL_INTERSECCION, 'consecutivos');
+  print('- Zona 2 (solo Google, años ≤' + GISD30_MAX_YEAR + '):',
+        'umbral', B_UMBRAL_UNA_FUENTE, 'consecutivos');
+  print('- Zona 3 (solo gisd30, años ≤' + GISD30_MAX_YEAR + '):',
+        'umbral', B_UMBRAL_UNA_FUENTE, 'consecutivos');
+  print('- Zona 4 (Google, años >' + GISD30_MAX_YEAR + '):',
+        'umbral', B_UMBRAL_POST2020, 'consecutivos previos al año');
+  print('- Clases convertibles:', CONFUSORAS_CLASSES.join(','));
+} else {
+  print('Estabilización urbana DESHABILITADA');
+}
+
+
+// ============================================================
+//  10. METADATA
+// ============================================================
+classification_filtered = classification_filtered
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Urban filter con Opciones A+C+D + Estabilización Open Buildings (clases convertibles + apoyo RF + cleanup + estabilización estructural urbana)')
+  .set('step', '3_3_urban')
+  .set('input_asset', input_name)
+  .set('urban_class', URBAN_CLASS)
+  .set('convertible_classes', CONVERTIBLE_CLASSES.join(','))
+  .set('rf_support_min_years', RF_SUPPORT_MIN_YEARS)
+  .set('gisd30_min_category', 3)
+  .set('min_connect_pixel', min_connect_pixel)
+  .set('kernel_radius', kernelRadius)
+  .set('stabilize_urban_enable', STABILIZE_URBAN_ENABLE ? 'true' : 'false')
+  .set('ob_confidence_min', OB_CONFIDENCE_MIN)
+  .set('ob_buffer_meters', OB_BUFFER_METERS)
+  .set('b_umbral_interseccion', B_UMBRAL_INTERSECCION)
+  .set('b_umbral_una_fuente', B_UMBRAL_UNA_FUENTE)
+  .set('b_umbral_post2020', B_UMBRAL_POST2020)
+  .set('gisd30_max_year', GISD30_MAX_YEAR)
+  .set('confusoras_classes', CONFUSORAS_CLASSES.join(','));
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', classification_filtered.bandNames());
+
+
+// ============================================================
+//  11. DIAGNÓSTICO CUANTITATIVO (opcional, deshabilitado por default)
+// ============================================================
+// Reporta hectáreas modificadas y clases de origen para un año pivote.
+// DESHABILITADO POR DEFAULT porque con Opción C activa (rfSupport con
+// suma de 40 bandas) los reduceRegion sobre todo PY superan el límite
+// de cómputo interactivo de GEE incluso a escala reducida.
+//
+// FLUJO RECOMENDADO:
+//   1. Dejar DIAG_ENABLE = false, correr el export a asset (Task > RUN).
+//   2. Una vez exportado el asset, crear un script separado que lea el
+//      asset materializado y compute las stats sobre él (mucho más
+//      liviano que reejecutar el pipeline en memoria).
+//   3. Si igual se quiere el diagnóstico dentro de este script,
+//      cambiar DIAG_ENABLE a true. Puede fallar por límite de memoria.
+var DIAG_ENABLE = false;
+var Y_DIAG      = 2020;
+var DIAG_SCALE  = 500;    // escala grande para intentar completar
+var DIAG_TILE   = 16;     // tileScale alto para paralelizar
+
+if (DIAG_ENABLE) {
+  var band_diag = 'classification_' + Y_DIAG;
+  var input_year_diag  = classification.select(band_diag);
+  var output_year_diag = classification_filtered.select(band_diag);
+
+  var changed = input_year_diag.neq(output_year_diag);
+
+  var haChanged = ee.Image.pixelArea().divide(10000).updateMask(changed)
+    .reduceRegion({
+      reducer:    ee.Reducer.sum(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+
+  var fromClasses = input_year_diag.updateMask(changed);
+  var histogramSource = fromClasses.reduceRegion({
+    reducer:    ee.Reducer.frequencyHistogram(),
+    geometry:   region_col3.geometry(),
+    scale:      DIAG_SCALE,
+    maxPixels:  1e13,
+    tileScale:  DIAG_TILE,
+    bestEffort: true
+  });
+
+  print('==== DIAGNÓSTICO step3_3 (año ' + Y_DIAG + ', escala ' + DIAG_SCALE + 'm) ====');
+  print('Hectáreas modificadas por el filtro (aprox):', haChanged);
+  print('Clases de origen (antes de convertirse a 22):', histogramSource);
+  print('Nota: valores aproximados por escala reducida.');
+}
+
+
+
+// ============================================================
+//  12. VISUALIZACIÓN
+// ============================================================
+var Y = 1985;
+
+Map.addLayer(classification.select('classification_' + Y), vis,
+  'Input (año ' + Y + ')', false);
+Map.addLayer(classification_urban_fixed.select('classification_' + Y), vis,
+  'Después de corrección urbana (año ' + Y + ')', false);
+Map.addLayer(classification_filtered.select('classification_' + Y), vis,
+  'Output final (año ' + Y + ')', true);
+
+// Máscara urbana visualizable
+Map.addLayer(urbanMaskForYear(2020).selfMask(),
+  {palette: ['ff0000']}, 'Máscara urbana 2020', false);
+
+// Máscara de apoyo RF (Opción C): pixeles urbanos en >=5 años RF
+Map.addLayer(rfSupport.selfMask(),
+  {palette: ['ffaa00']}, 'RF support (>=' + RF_SUPPORT_MIN_YEARS + ' años urbano en RF)', false);
+
+// Píxeles que cambiaron por la corrección urbana
+var changedByUrban = classification_urban_fixed
+  .select('classification_' + Y)
+  .neq(classification.select('classification_' + Y));
+
+Map.addLayer(changedByUrban.selfMask(),
+  {palette: ['00ffff']}, 'Píxeles cambiados por step3_3 (año ' + Y + ')', false);
+
+// ---- Visualizaciones específicas de la estabilización urbana (4 zonas) ----
+if (STABILIZE_URBAN_ENABLE) {
+  // Máscara Google Open Buildings (edificios + buffer 30m)
+  Map.addLayer(googleMask.selfMask(),
+    {palette: ['ffaa00']},
+    'Estab: Google Open Buildings (buffer ' + OB_BUFFER_METERS + 'm)', false);
+
+  // Máscara gisd30 completa (todos los brackets)
+  Map.addLayer(gisd30Full.selfMask(),
+    {palette: ['00aaff']},
+    'Estab: gisd30 completo (brackets 1-8)', false);
+
+  // Zona 1: intersección Google ∩ gisd30
+  Map.addLayer(zonaInterseccion.selfMask(),
+    {palette: ['00ff00']},
+    'Estab: Zona 1 (Google ∩ gisd30)', false);
+
+  // Zona 2: Google fuera de gisd30
+  Map.addLayer(zonaGoogleSolo.selfMask(),
+    {palette: ['ff8800']},
+    'Estab: Zona 2 (solo Google)', false);
+
+  // Zona 3: gisd30 fuera de Google
+  Map.addLayer(zonaGisd30Solo.selfMask(),
+    {palette: ['0088ff']},
+    'Estab: Zona 3 (solo gisd30)', false);
+
+  // Métrica temporal: tramo consecutivo más largo como 22
+  Map.addLayer(maxConsecutive22,
+    {min: 0, max: 40, palette: ['ffffff', 'ffcccc', 'ff6666', 'cc0000']},
+    'Estab: max consecutivos como 22 (métrica raw)', false);
+
+  // Píxeles con >= 15 años consecutivos como 22 (para Zona 1)
+  Map.addLayer(maxConsecutive22.gte(B_UMBRAL_INTERSECCION).selfMask(),
+    {palette: ['9900cc']},
+    'Estab: >=' + B_UMBRAL_INTERSECCION + ' consecutivos (Zona 1)', false);
+
+  // Píxeles con >= 20 años consecutivos como 22 (para Zonas 2 y 3)
+  Map.addLayer(maxConsecutive22.gte(B_UMBRAL_UNA_FUENTE).selfMask(),
+    {palette: ['ff00ff']},
+    'Estab: >=' + B_UMBRAL_UNA_FUENTE + ' consecutivos (Zonas 2/3)', false);
+
+  // Píxeles corregidos por estabilización en el año pivote
+  var stab_changed = classification_urban_fixed.select('classification_' + Y)
+    .neq(classification_filtered.select('classification_' + Y));
+
+  Map.addLayer(stab_changed.selfMask(),
+    {palette: ['00ff88']},
+    'Píxeles cambiados por estabilización (año ' + Y + ')', true);
+}
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  13. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: classification_filtered.toInt8(),
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

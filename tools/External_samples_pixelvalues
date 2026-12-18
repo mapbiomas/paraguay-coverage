@@ -1,0 +1,279 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.FeatureCollection(
+        [ee.Feature(
+            ee.Geometry.Polygon(
+                [[[-62.593279140941725, -19.681727909822865],
+                  [-62.988786953441725, -22.632094624967177],
+                  [-58.879900234691725, -27.48666854182189],
+                  [-58.17055271943311, -27.437864318875647],
+                  [-57.72483911931957, -27.493905575576246],
+                  [-56.70010354674497, -27.638771593145],
+                  [-55.781755703441725, -27.618163183489596],
+                  [-54.479875820629225, -26.507773434129447],
+                  [-54.40131431016837, -25.49190291216922],
+                  [-54.18811887541181, -24.44197613275458],
+                  [-54.111833828441725, -24.009168699619998],
+                  [-58.374529140941725, -18.706435968500866]]]),
+            {
+              "system:index": "0"
+            })]),
+    plant18 = ee.Image("projects/mapbiomas-chaco/DATOS_AUXILIARES/DATOS_REFERENCIA/Plantaciones_Forestales_PY2018"),
+    geometry2 = 
+    /* color: #98ff00 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-55.5047504760128, -25.726214806572123],
+          [-54.6368305541378, -25.577662055272548],
+          [-54.5379536010128, -24.87202094727889],
+          [-56.0320942260128, -24.73239950799978]]]),
+    geometry3 = 
+    /* color: #d63000 */
+    /* shown: false */
+    /* displayProperties: [
+      {
+        "type": "rectangle"
+      }
+    ] */
+    ee.FeatureCollection(
+        [ee.Feature(
+            ee.Geometry.Polygon(
+                [[[-57.984657750789324, -27.22104815061549],
+                  [-57.984657750789324, -27.708451449008432],
+                  [-56.413612828914324, -27.708451449008432],
+                  [-56.413612828914324, -27.22104815061549]]], null, false),
+            {
+              "system:index": "0"
+            })]),
+    geometry4 = 
+    /* color: #98ff00 */
+    /* shown: false */
+    ee.FeatureCollection(
+        [ee.Feature(
+            ee.Geometry.Polygon(
+                [[[-54.59287133884836, -25.819231632356225],
+                  [-54.5894381113093, -25.834683111397684],
+                  [-54.618277222637424, -25.89770423180604],
+                  [-54.623770386699924, -25.936612240779404],
+                  [-54.60866418552805, -25.96130907196132],
+                  [-54.61106744480539, -25.975711895349615],
+                  [-54.62033715916086, -25.983736267228092],
+                  [-54.65638604832102, -25.977255086317644],
+                  [-54.67698541355539, -25.98527935287951],
+                  [-54.68213525486399, -26.00163481528763],
+                  [-54.67698541355539, -26.021381772667414],
+                  [-54.64782432285413, -26.077622166338905],
+                  [-54.647137677346315, -26.110921632745065],
+                  [-54.673916852151, -26.13835573285972],
+                  [-54.664834739603, -26.17298632099924],
+                  [-54.655050041116674, -26.182229573892478],
+                  [-54.62586760703464, -26.198249475469904],
+                  [-54.619344474710424, -26.21118701813224],
+                  [-54.62415099326511, -26.222583185737964],
+                  [-54.6399438399448, -26.231822502118128],
+                  [-54.67564940635105, -26.254917581020994],
+                  [-54.67989155619339, -26.273604716064902],
+                  [-54.67165181009964, -26.280531229648687],
+                  [-54.655515640666046, -26.29622979624546],
+                  [-54.64967915384964, -26.31254174106423],
+                  [-54.66898690682289, -26.3344540271988],
+                  [-54.6895111091617, -26.36491128932635],
+                  [-54.69878082351717, -26.379521919502864],
+                  [-54.69775085525545, -26.40796889644115],
+                  [-54.7004974372867, -26.431951168517937],
+                  [-54.70770721511873, -26.44855135761192],
+                  [-54.74684600906404, -26.486353967581003],
+                  [-54.77705841140779, -26.50478975754436],
+                  [-54.78710237111351, -26.513858862071768],
+                  [-54.80583189466466, -26.547520536502],
+                  [-54.802398667125594, -26.57147371913765],
+                  [-54.78900907972325, -26.59112387287551],
+                  [-54.78454588392247, -26.606166242193595],
+                  [-54.78523252943028, -26.629493350773583],
+                  [-54.804115280895125, -26.655270405203833],
+                  [-54.81647490003575, -26.67245187506104],
+                  [-54.83398436048497, -26.67306545112983],
+                  [-54.84977720716466, -26.662634209087962],
+                  [-54.879302964000594, -26.65772505929221],
+                  [-54.93217466810216, -26.676746838222773],
+                  [-54.947967514781844, -26.69392507311808],
+                  [-54.943378801125554, -26.72320922489885],
+                  [-54.94681202866462, -26.772262997934323],
+                  [-54.965351457375554, -26.79187857832065],
+                  [-55.00243031479743, -26.79065270385899],
+                  [-55.02858585358129, -26.790400318677182],
+                  [-55.05499245630002, -26.798891805119915],
+                  [-55.07524849878049, -26.816357996861544],
+                  [-55.09069802270627, -26.837191336920352],
+                  [-55.114043969971895, -26.846074978238896],
+                  [-55.13153022179285, -26.857637797838354],
+                  [-55.14354651817957, -26.872338721529545],
+                  [-55.14835303673426, -26.887956358953385],
+                  [-55.14560645470301, -26.907551909028726],
+                  [-55.13462012657801, -26.931123298260232],
+                  [-55.1342768038241, -26.946120709009588],
+                  [-55.143889840933475, -26.95285359137922],
+                  [-55.18556146932771, -26.965856972688727],
+                  [-55.20444422079255, -26.96952886051135],
+                  [-55.23122339559724, -26.9493319960129],
+                  [-55.25594263387849, -26.937701855906752],
+                  [-55.28272180868318, -26.947495737877485],
+                  [-55.29959762813884, -26.96103615996815],
+                  [-55.334959871791185, -26.96409620578636],
+                  [-55.36654556515056, -26.96409620578636],
+                  [-55.38748825313884, -26.97266389174761],
+                  [-55.41598404171306, -26.99499800699296],
+                  [-55.447569735072435, -27.030478711893537],
+                  [-55.45443619015056, -27.063502398177768],
+                  [-55.45374954464275, -27.096516362465856],
+                  [-55.46473587276775, -27.107518855385283],
+                  [-55.50456131222087, -27.105685181655957],
+                  [-55.53202713253337, -27.102628992023167],
+                  [-55.54781997921306, -27.105685181655957],
+                  [-55.55949295284587, -27.116075602244486],
+                  [-55.55947073308432, -27.15311744040208],
+                  [-55.56874044743979, -27.163503453861797],
+                  [-55.58144338933432, -27.162892538630434],
+                  [-55.59792288152182, -27.161059772882375],
+                  [-55.61714895574057, -27.17755358157325],
+                  [-55.624702056326505, -27.201679021138435],
+                  [-55.57938345281088, -27.24228347427994],
+                  [-55.57732351628744, -27.270972426720196],
+                  [-55.59654959050619, -27.274634313419934],
+                  [-55.594489653982755, -27.325278028458662],
+                  [-55.61028250066244, -27.341747507857097],
+                  [-55.64736135808432, -27.36614223754909],
+                  [-55.69542654363119, -27.38016677351526],
+                  [-55.73702301490619, -27.435019836311827],
+                  [-55.79744781959369, -27.442332648331714],
+                  [-55.88533844459369, -27.355766665412627],
+                  [-56.08583893287494, -27.289882402156035],
+                  [-56.24788727271869, -27.321609340694128],
+                  [-56.31929840553119, -27.409421178898647],
+                  [-56.37972321021869, -27.555619206645492],
+                  [-56.36873688209369, -27.623778468270405],
+                  [-56.02266754615619, -27.776981655975547],
+                  [-55.012196331980654, -27.87793420759714],
+                  [-54.199208050730654, -26.48041310895856],
+                  [-54.374989300730654, -25.799897164811522],
+                  [-54.58035248397426, -25.804611814281717]]]),
+            {
+              "system:index": "0"
+            })]),
+    table = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/samples_adicionales_plantaciones_for_year_v3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+//Este script extrae los valores de pixeles de muestras previamente generadas por region
+//Se usa especificamente para muestras generadas de manera externa y poder usarlas luego en la clasificación
+// =====================================================================
+// Configuration
+// =====================================================================
+var output_asset    = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES';
+var versao_out      = '1';   // versión de salida del asset extraído
+var version_mosaico = '2';
+
+// =====================================================================
+// Input: tus muestras adicionales de plantaciones para reg_8
+// Ya vienen con reg_id, year y class_reference — solo falta extraer bandas
+// =====================================================================
+var samples = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/samples_adicionales_plantaciones_for_year_reg_8_v1'
+);
+
+// Módulos
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+var mb = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/01_MapBiomas_mosaics_v3');
+
+var regionGeom = region_col3;
+
+// Feature space (mismo del script original)
+var feature_space = [
+  "blue_median","blue_median_wet","blue_median_dry","blue_min","blue_stdDev",
+  "green_median","green_median_dry","green_median_wet","green_median_texture","green_min","green_stdDev",
+  "red_median","red_median_dry","red_min","red_median_wet","red_stdDev",
+  "nir_median","nir_median_dry","nir_median_wet","nir_min","nir_stdDev",
+  "swir1_median","swir1_median_dry","swir1_median_wet","swir1_min","swir1_stdDev",
+  "swir2_median","swir2_median_wet","swir2_median_dry","swir2_min","swir2_stdDev",
+  "ndvi_median_dry","ndvi_median_wet","ndvi_median","ndvi_amp","ndvi_stdDev",
+  "ndwi_median","ndwi_median_dry","ndwi_median_wet","ndwi_amp","ndwi_stdDev",
+  "evi2_median","evi2_median_dry","evi2_median_wet","evi2_amp","evi2_stdDev",
+  "savi_median_dry","savi_median_wet","savi_median","savi_stdDev",
+  "pri_median_dry","pri_median","pri_median_wet",
+  "gcvi_median","gcvi_median_dry","gcvi_median_wet","gcvi_stdDev",
+  "hallcover_median","hallcover_stdDev",
+  "cai_median","cai_median_dry","cai_stdDev",
+  "gv_median","gv_amp","gv_stdDev",
+  "gvs_median","gvs_median_dry","gvs_median_wet","gvs_stdDev",
+  "npv_median","soil_median","soil_amp","soil_stdDev",
+  "cloud_median","cloud_stdDev","shade_median","shade_stdDev",
+  "ndfi_median","ndfi_median_dry","ndfi_median_wet","ndfi_amp","ndfi_stdDev",
+  "sefi_median","sefi_stdDev","sefi_median_dry",
+  "wefi_median","wefi_median_wet","wefi_amp","wefi_stdDev",
+  "slope"
+];
+
+// =====================================================================
+// Determinar años presentes en las muestras (evita procesar años vacíos)
+// =====================================================================
+var years_dict = samples.aggregate_histogram('year').getInfo();
+var years = Object.keys(years_dict).map(function(y) { return parseInt(y, 10); }).sort();
+print('Años presentes en las muestras:', years);
+print('Cantidad total de muestras:', samples.size());
+
+// =====================================================================
+// Per-year feature extraction
+// Solo procesa las muestras del año actual — mucho más eficiente
+// que reduceRegions sobre toda la colección
+// =====================================================================
+var training;
+for (var i_year = 0; i_year < years.length; i_year++) {
+  var year = years[i_year];
+
+  var samples_year = samples.filter(ee.Filter.eq('year', year));
+
+  var mosaico = mb.buildGapfill(year, {
+    regionGeom:     regionGeom,
+    versionBase:    '1',
+    versionChaco:   version_mosaico,
+    bandNames:      feature_space,
+    maxGapfillYear: 2023
+  });
+
+  var trained_samples_year = mosaico.reduceRegions({
+    collection: samples_year,
+    reducer:    ee.Reducer.first(),
+    scale:      30
+  });
+
+  // Filtro de nulos (proxy: primera banda del feature space)
+  trained_samples_year = trained_samples_year.filter(
+    ee.Filter.notNull([feature_space[0]])
+  );
+
+  // No hace falta re-set 'year': ya viene del asset original.
+
+  if (i_year === 0) {
+    training = trained_samples_year;
+  } else {
+    training = training.merge(trained_samples_year);
+  }
+}
+
+// =====================================================================
+// Inspección
+// =====================================================================
+Map.addLayer(training.limit(50), {}, 'training preview', false);
+print('training preview', training.limit(50));
+
+// =====================================================================
+// Export — pisa el asset de reg_8 con las muestras nuevas
+// =====================================================================
+var reg = 'reg_8';
+
+Export.table.toAsset({
+  collection:  training,
+  description: 'samples_stable_for_year_v' + versao_out + '_' + reg + '_plantaciones',
+  assetId:     output_asset + '/SAMPLES_PER_REGION/samples_stable_for_year_' + reg + '_v' + versao_out
+});

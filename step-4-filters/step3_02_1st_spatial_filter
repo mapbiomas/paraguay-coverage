@@ -1,0 +1,242 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var v5 = ee.Image("projects/mapbiomas-chaco/MAPBIOMAS-PARAGUAY/COLECCION-1/proceso/integracionv5");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_2 - 1ST SPATIAL FILTER (F02)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Filtro espacial que remueve manchas pequeñas (≤ 1 ha)
+//  reemplazándolas por la moda focal 9×9. Ciertas clases
+//  están PROTEGIDAS y no se filtran, para preservar detalles
+//  ecológicos legítimamente pequeños (bosque aislado, agua
+//  puntual, humedales fragmentados).
+//
+//  Input:  Paraguay_Col3_step3_1_gapFill_v9
+//          (40 bandas classification_1985..classification_2024)
+//
+//  Output: Paraguay_Col3_step3_2_spatial1_v9
+//          (40 bandas classification_YYYY, sin manchas pequeñas
+//           en clases no protegidas)
+//
+//  Parámetros:
+//    - minMappedPixels = 6 (~0.5 ha a 30 m)
+//    - kernelRadius    = 4  (kernel focal 9×9)
+//    - protectedClasses = [3, 6, 11, 26]
+//        (bosque, leñosas inundables, pastizal inundable, agua)
+//
+//  Nota sobre clases protegidas:
+//    Se decidió empezar sin proteger la clase 4 (leñosas
+//    abiertas). Ecológicamente hay parches legítimos pequeños
+//    en el Chaco que se destruyen sin protección, PERO también
+//    hay ruido de comisión con 3 y 12 que sí se debe corregir.
+//    Empezamos con protección mínima; si en evaluación visual
+//    se ven parches legítimos de 4 destruidos, agregarla acá:
+//      var protectedClasses = [3, 4, 6, 11, 26];
+
+//    Clases protegidas = sabemos que parches chicos son señal real, no ruido, se prefiere no arriesgar y no se tocan.
+//    Clases no protegidas = En parches muy pequeños (pocos pixeles) generalmente se asume ruido, se filtra".
+
+//  Base: Cerrado 07 adaptado. Cambios:
+//    - Removida rama de clase 21 (mosaic of uses, no existe en PY)
+//    - protectedClasses adaptada a leyenda PY
+//    - Años 1985-2025
+//    - Input/output paths a classification-ft/ de PY
+//    - Metadata extendida
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out  = '12';
+var dircol_ft   = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_1_gapFill_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_2_spatial1_v' + versao_out;
+
+// Parámetros del filtro espacial
+var nativeScale      = 30;                // resolución Landsat
+var minMappedPixels  = 6;                // ≈ 0.5 hectárea
+var kernelRadius     = 4;                 // → kernel 9×9
+var protectedClasses = [3, 6, 11, 26];    // no se filtran
+
+// Años a procesar
+var startYear = 1985;
+var endYear   = 2025;
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// Palette
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DEL INPUT
+// ============================================================
+var inputClassification = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Bandas del input:', inputClassification.bandNames());
+
+Map.addLayer(inputClassification, vis, 'Input F01 (con manchas pequeñas)', false);
+
+
+// ============================================================
+//  3. HELPERS
+// ============================================================
+
+// Genera una lista secuencial de años (cliente-side)
+var makeYearList = function(startYear, endYear) {
+  var years = [];
+  for (var year = startYear; year <= endYear; year++) { years.push(year); }
+  return years;
+};
+
+var years = makeYearList(startYear, endYear);
+
+// Máscara booleana para una lista de clases
+var getClassMask = function(image, classList) {
+  return image.remap(classList, ee.List.repeat(1, classList.length), 0).eq(1);
+};
+
+
+// ============================================================
+//  4. FUNCIÓN DE FILTRO ESPACIAL (por año)
+// ============================================================
+//  Estrategia:
+//    1. Calcular connectedPixelCount con 8-conectividad
+//       (diagonales cuentan)
+//    2. Calcular focal_mode 9×9
+//    3. Aplicar focal_mode SOLO donde:
+//       - connectedPixelCount ≤ 11 (mancha pequeña)
+//       - AND el pixel NO es de una clase protegida
+//    4. Preservar píxeles protegidos originales con blend
+// ============================================================
+var applySpatialFilter = function(image) {
+  var bandNames  = image.bandNames();
+  var projection = image.projection();
+
+  // Reproyección explícita a escala nativa (30m). Necesario para
+  // forzar el análisis de connected pixels a escala fija —
+  // sin esto el resultado depende del zoom del viewport.
+  var imageAtNativeScale = image.reproject({
+    crs:   projection,
+    scale: nativeScale
+  });
+
+  // Conteo de píxeles conectados (8-conectividad, hasta 50 pixels)
+  var connected = imageAtNativeScale.connectedPixelCount(50, true);
+
+  // Moda focal 9×9 (radius 4)
+  var modeImage = image.focalMode(kernelRadius, 'square', 'pixels');
+
+  // Máscara de clases protegidas (bosque, leñosas inundables,
+  // pastizal inundable, agua)
+  var protectedMask = getClassMask(image, protectedClasses);
+
+  // Máscara final: aplicar filtro solo donde
+  //   (mancha pequeña) AND (no es clase protegida)
+  var filterMask = connected
+    .lte(minMappedPixels)
+    .and(protectedMask.not());
+
+  // Aplicar focal mode solo donde corresponde
+  var modeFiltered = modeImage.updateMask(filterMask);
+
+  // Aislar los píxeles originales de clases protegidas
+  // (permanecen intactos)
+  var protectedPixels = image
+    .remap(protectedClasses, protectedClasses)
+    .rename(bandNames);
+
+  // Blend en orden:
+  //   1. Original como base
+  //   2. Moda filtrada donde aplica
+  //   3. Píxeles protegidos como override final
+  var filtered = image
+    .blend(modeFiltered)
+    .blend(protectedPixels)
+    .rename(bandNames)
+    .byte();
+
+  return filtered;
+};
+
+
+// ============================================================
+//  5. PROCESAMIENTO POR AÑO
+// ============================================================
+var processYear = function(year) {
+  year = ee.Number(year);
+  var bandName  = ee.String('classification_').cat(year.format('%d'));
+  var imageYear = inputClassification.select([bandName]);
+  return applySpatialFilter(imageYear);
+};
+
+// Iterar sobre los 40 años
+var filteredYears = ee.List(years).map(processYear);
+
+
+// ============================================================
+//  6. RECOMPOSICIÓN DEL ASSET MULTI-BANDA
+// ============================================================
+var finalImage = ee.ImageCollection
+  .fromImages(filteredYears)
+  .toBands();
+
+// Renombrar las bandas al patrón classification_YYYY
+// (toBands() genera nombres como '0_classification_1985')
+var bandNames = ee.List(years).map(function(year) {
+  return ee.String('classification_').cat(ee.Number(year).format('%d'));
+});
+
+finalImage = finalImage.rename(bandNames);
+
+
+// ============================================================
+//  7. METADATA
+// ============================================================
+finalImage = finalImage
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Spatial filter 1 (focalMode 9x9 en manchas pequeñas, con clases protegidas)')
+  .set('step', '3_2_spatial1')
+  .set('input_asset', input_name)
+  .set('protected_classes', protectedClasses.join(','))
+  .set('min_mapped_pixels', minMappedPixels)
+  .set('kernel_radius', kernelRadius);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', finalImage.bandNames());
+
+
+// ============================================================
+//  8. VISUALIZACIÓN
+// ============================================================
+Map.addLayer(finalImage, vis, 'Output F02 2020 (spatial filter aplicado)');
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  9. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: finalImage.toInt8(),
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

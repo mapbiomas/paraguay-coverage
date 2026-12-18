@@ -1,0 +1,188 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var plantaciones2 = 
+    /* color: #935132 */
+    /* shown: false */
+    ee.FeatureCollection(
+        [ee.Feature(
+            ee.Geometry.Point([-56.91511082551502, -27.344650181841367]),
+            {
+              "clase": 9,
+              "system:index": "0"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.90815853974842, -27.35158779805368]),
+            {
+              "clase": 9,
+              "system:index": "1"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.553906151694086, -27.065538774400956]),
+            {
+              "clase": 9,
+              "system:index": "2"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.51802892391088, -27.06599735994973]),
+            {
+              "clase": 9,
+              "system:index": "3"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.763985066127375, -26.26308697571041]),
+            {
+              "clase": 9,
+              "system:index": "4"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.7644496731121, -26.241928958346413]),
+            {
+              "clase": 9,
+              "system:index": "5"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.749515133317175, -26.174162820582747]),
+            {
+              "clase": 9,
+              "system:index": "6"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.80228484180247, -26.228745971652838]),
+            {
+              "clase": 9,
+              "system:index": "7"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.97300208118235, -26.259962555338213]),
+            {
+              "clase": 9,
+              "system:index": "8"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.984846716192116, -26.25888493389773]),
+            {
+              "clase": 9,
+              "system:index": "9"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.97956519998502, -26.27699448005598]),
+            {
+              "clase": 9,
+              "system:index": "10"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-55.996130522860994, -26.27914937675166]),
+            {
+              "clase": 9,
+              "system:index": "11"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.03166442789029, -26.28168543364073]),
+            {
+              "clase": 9,
+              "system:index": "12"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.0452620212183, -26.26687592685824]),
+            {
+              "clase": 9,
+              "system:index": "13"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-56.88290209400579, -25.96437503636347]),
+            {
+              "clase": 9,
+              "system:index": "14"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.72915695655579, -25.893964030835622]),
+            {
+              "clase": 9,
+              "system:index": "15"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.738512501599736, -25.901299096081505]),
+            {
+              "clase": 9,
+              "system:index": "16"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.719801411511845, -25.888790605416926]),
+            {
+              "clase": 9,
+              "system:index": "17"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.70920132148499, -25.913381656598915]),
+            {
+              "clase": 9,
+              "system:index": "18"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.70625299944864, -25.907447146319573]),
+            {
+              "clase": 9,
+              "system:index": "19"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.73105806841836, -25.901425019000868]),
+            {
+              "clase": 9,
+              "system:index": "20"
+            }),
+        ee.Feature(
+            ee.Geometry.Point([-57.713806100034574, -25.889920357302454]),
+            {
+              "clase": 9,
+              "system:index": "21"
+            })]),
+    reg10_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_10plantaciones_samples2000-2023_v1"),
+    reg10_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_10plantaciones_samples85-99_v1"),
+    reg11_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_11plantaciones_samples2000-2023_v1"),
+    reg11_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_11plantaciones_samples85-99_v1"),
+    reg12_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_12plantaciones_samples2000-2023_v1"),
+    reg12_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_12plantaciones_samples85-99_v1"),
+    reg13_00_23 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_13plantaciones_samples2000-2023_v1"),
+    reg13_85_99 = ee.FeatureCollection("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/reg_13plantaciones_samples85-99_v1"),
+    plantaciones1 = 
+    /* color: #935132 */
+    /* shown: false */
+    ee.FeatureCollection([]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER/plantaciones_infona_2024");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+/**
+ * SCRIPT 3 - FILTRO INFONA de las muestras adicionales de plantación
+ *
+ * Toma v6 (muestras adicionales con reg_id ya corregido por el script 2) y se
+ * queda solo con los puntos que caen dentro de los polígonos INFONA (verdad de
+ * plantación). Filtro espacial simple con filterBounds.
+ *
+ * Entrada: samples_adicionales_plantaciones_for_year_v6
+ * Salida:  samples_adicionales_plantaciones_for_year_v6_infona
+ */
+
+// ---- inputs ----
+var plantaciones_fs_asset = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/samples_adicionales_plantaciones_for_year_v6';
+var infona = ee.FeatureCollection('projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/VECTOR/plantaciones_forestales_Infona_2024_v1');
+
+// ---- muestras v6 ----
+var plantaciones = ee.FeatureCollection(plantaciones_fs_asset);
+
+// ---- filtro: solo las que caen dentro de INFONA ----
+var plantaciones_infona = plantaciones.filterBounds(infona);
+
+// ============================================================================
+//  VERIFICACIÓN
+// ============================================================================
+print('Original (v6):', plantaciones.size());
+print('Dentro de INFONA:', plantaciones_infona.size());
+print('reg_id únicos:', plantaciones_infona.aggregate_array('reg_id').distinct());
+print('una feature:', plantaciones_infona.first());
+
+// ============================================================================
+//  EXPORT
+// ============================================================================
+Export.table.toAsset({
+  collection: plantaciones_infona,
+  description: 'samples_adicionales_plantaciones_v6_infona',
+  assetId: 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES/samples_adicionales_plantaciones_for_year_v6_cleaned'
+});

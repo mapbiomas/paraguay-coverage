@@ -1,0 +1,242 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification/RF_reg_10_v3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_0 - MERGE AND INTEGRATION
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Une los 32 assets de clasificación regional (8 regiones × 3
+//  bloques de años p1=1985-1998, p2=1999-2011, p3=2012-2024) en
+//  un único raster nacional con 40 bandas anuales (1985-2024).
+//  2025 por separado luego de correcciones
+//  Fixes aplicados respecto a versión anterior:
+//    1. pyramidingPolicy 'sample' → 'mode' (correcto para LULC)
+//    2. Orden de mosaic INVERTIDO para respetar prioridad regional
+//       definida por el equipo (ver bloque lista_regs)
+//    3. addBands con overwrite=false (rompe explícito si bandas
+//       duplicadas, en vez de sobrescribir silenciosamente)
+//    4. Verificación de assets a cargar (impresión de paths)
+//    5. Descripción corregida: 8 regiones (no 9)
+//    6. Basura de Code Editor eliminada
+//    7. Versionado v9 en input y output
+// ============================================================
+
+
+// ============================================================
+//  1. LISTA DE ASSETS - ORDEN CRÍTICO
+// ============================================================
+//  ee.ImageCollection.mosaic() usa el ÚLTIMO pixel no
+//  enmascarado. Por tanto: la región LISTADA AL FINAL es la
+//  que GANA en solapamientos entre regiones.
+//
+//  Prioridad decreciente definida por el equipo:
+//    reg_4 > reg_5 > reg_7 > reg_3 > reg_6 > reg_2 > reg_1 > reg_8
+//
+//  La lista está en orden INVERSO (menos prioritaria primero,
+//  más prioritaria al final) para que .mosaic() lo respete.
+//
+//  NO REORDENAR sin entender esto — en versiones anteriores el
+//  orden implícito hacía que reg_23 ganara sobre todas cuando
+//  la intención parecía la opuesta.
+// ============================================================
+var lista_regs = [
+  // reg_8 (menos prioritaria) - va primero
+  ['reg_8_p1','9'],
+  ['reg_8_p2','9'],
+  ['reg_8_p3','9'],
+
+  // reg_1
+  ['reg_1_p1','9'],
+  ['reg_1_p2','9'],
+  ['reg_1_p3','9'],
+
+  // reg_2
+  ['reg_2_p1','9'],
+  ['reg_2_p2','9'],
+  ['reg_2_p3','9'],
+
+  // reg_6
+  ['reg_6_p1','9'],
+  ['reg_6_p2','9'],
+  ['reg_6_p3','9'],
+
+  // reg_3
+  ['reg_3_p1','9'],
+  ['reg_3_p2','9'],
+  ['reg_3_p3','9'],
+
+  // reg_7
+  ['reg_7_p1','10'], //Se reproceso por errores en v9
+  ['reg_7_p2','10'],
+  ['reg_7_p3','10'],
+
+  // reg_5
+  ['reg_5_p1','9'],
+  ['reg_5_p2','9'],
+  ['reg_5_p3','9'],
+
+  // reg_4 (más prioritaria) - va última para GANAR en solapamientos
+  ['reg_4_p1','10'], //Se reproceso por errores en v9
+  ['reg_4_p2','10'],
+  ['reg_4_p3','10']
+];
+
+
+// ============================================================
+//  2. CONFIGURACIÓN
+// ============================================================
+// Módulo de regiones normalizadas (Zona_X -> reg_X)
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var dircol = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification';
+
+var versao_out = '12';
+var col = 3;
+var description_step = 'merge 8 regions into one';
+var step = '3_0_merge_and_integration';
+
+var version_2025 = '10';  // versión de los assets RF_reg_X_2025_v?
+
+// Palette y visualización
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis  = {'min': 0, 'max': 69, 'palette': palettes.get('classification9')};
+var vis2 = {'bands': 'classification_2024', 'min': 0, 'max': 69,
+            'palette': palettes.get('classification9')};
+
+
+// ============================================================
+//  3. VERIFICACIÓN DE ASSETS A CARGAR
+// ============================================================
+// Print informativo con la lista completa de paths esperados.
+// Si algún asset falta, el error va a aparecer más adelante al
+// intentar cargarlo — al menos acá queda el listado explícito.
+print('==== ASSETS A CARGAR ====');
+print('Total esperado:', lista_regs.length, 'assets (8 regiones × 3 bloques)');
+
+var expectedAssets = lista_regs.map(function(item){
+  return dircol + '/RF_' + item[0] + '_v' + item[1];
+});
+print(expectedAssets);
+
+
+// ============================================================
+//  4. AGRUPAR PARTES POR REGION BASE
+// ============================================================
+var partsByBase = {};
+
+for (var i = 0; i < lista_regs.length; i++){
+  var regPart = lista_regs[i][0]; // ej: reg_4_p2
+  var ver     = lista_regs[i][1]; // ej: 9
+
+  var base = regPart.replace(/_p[123]$/, '');  // ej: reg_4
+  var m    = regPart.match(/_p([123])$/);
+  var part = 'p' + m[1];                       // p1/p2/p3
+
+  if (!partsByBase[base]) partsByBase[base] = {};
+  partsByBase[base][part] = ver;
+}
+
+
+// ============================================================
+//  5. CONSTRUCCIÓN DE IMAGEN POR REGION (p1 + p2 + p3)
+// ============================================================
+// overwrite=false en addBands: si por error algún asset trae
+// una banda con nombre duplicado, GEE rompe con error claro
+// en vez de sobrescribir silenciosamente.
+function buildBaseImage(base){
+  var obj = partsByBase[base];
+  var img = null;
+  if (obj.p1) img = ee.Image(dircol + '/RF_' + base + '_p1_v' + obj.p1);
+  if (obj.p2) img = (img
+    ? img.addBands(ee.Image(dircol + '/RF_' + base + '_p2_v' + obj.p2), null, false)
+    : ee.Image(dircol + '/RF_' + base + '_p2_v' + obj.p2));
+  if (obj.p3) img = (img
+    ? img.addBands(ee.Image(dircol + '/RF_' + base + '_p3_v' + obj.p3), null, false)
+    : ee.Image(dircol + '/RF_' + base + '_p3_v' + obj.p3));
+  // Agregar banda del año 2025 (asset separado por región)
+  img = img.addBands(ee.Image(dircol + '/RF_' + base + '_2025_v' + version_2025), null, false);
+  return img;
+}
+
+// Diccionario: base -> imagen colapsada (40 bandas anuales)
+var imgsByBase = {};
+Object.keys(partsByBase).forEach(function(base){
+  imgsByBase[base] = buildBaseImage(base);
+});
+
+// Lista de regiones base preservando orden de inserción
+// (Object.keys en JS moderno respeta orden de inserción de strings)
+var lista_regs_base = Object.keys(partsByBase).map(function(base){
+  var obj = partsByBase[base];
+  var v = obj.p1 || obj.p2 || obj.p3;
+  return [base, v];
+});
+
+print('==== REGIONES A MERGEAR ====');
+print('(orden de menor a mayor prioridad — la última gana en solapamientos)');
+print(lista_regs_base);
+
+
+// ============================================================
+//  6. CONSTRUCCIÓN DE ImageCollection Y MOSAIC
+// ============================================================
+// El orden de img_col se preserva desde lista_regs_base, y esto
+// determina qué región gana en solapamientos vía .mosaic().
+var img_col = ee.List([]);
+
+for (var i_reg = 0; i_reg < lista_regs_base.length; i_reg++){
+  var regiaoID = lista_regs_base[i_reg][0];
+  var img = ee.Image(imgsByBase[regiaoID]);
+  img_col = img_col.add(img.selfMask());
+}
+
+// Mosaic: el ÚLTIMO pixel no enmascarado gana
+var img_mosaic = ee.ImageCollection.fromImages(img_col).mosaic();
+
+print('==== MOSAIC FINAL ====');
+print('Total de bandas esperado: 40 (classification_1985 ... classification_2024)');
+print('Bandas del mosaic:', img_mosaic.bandNames());
+
+
+// ============================================================
+//  7. VISUALIZACIÓN
+// ============================================================
+Map.addLayer(region_col3, {}, 'Regiones', false);
+Map.addLayer(img_mosaic, vis2, 'Merge 2024');
+
+
+// ============================================================
+//  8. METADATA Y EXPORT
+// ============================================================
+img_mosaic = img_mosaic
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', col)
+  .set('description', description_step)
+  .set('step', step);
+
+var output_name = 'Paraguay_Col3_step' + step + '_v' + versao_out;
+
+Export.image.toAsset({
+  image: img_mosaic.toInt8(),
+  description: output_name,
+  assetId: dircol + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },  // Fix: era 'sample'
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

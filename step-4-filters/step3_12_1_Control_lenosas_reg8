@@ -1,0 +1,229 @@
+// ============================================================
+//  STEP 3_12 - REGION 8 CONTROL DE LEÑOSAS INUNDABLES (CLASE 6)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Corrige la sobreestimación sistemática de Leñosas Inundables (6)
+//  en la Región evaluada fuera de los meandros/cauces protegidos.
+// ============================================================
+//  Corrige la sobreestimación sistemática de Leñosas Inundables (6)
+//  en la Región 8 fuera de los meandros/cauces activos del Río Paraguay
+//  y Río Aquidabán.
+//
+//  LÓGICA DE DECISIÓN BIOFÍSICA:
+//  1. Zona de Exclusión (buffer_meandros_protegidos):
+//     - Polígono donde la clase 6 es legítima (palmares, albardones, galería).
+//     - Dentro de esta zona NO se modifica la clase 6.
+//
+//  2. Fuera de la Zona Protegida (en Región 8):
+//     a) Salvaguarda de Ultra-Persistencia:
+//        - Si el píxel fue clase 6 en >= 85% de la serie (1985-2025),
+//          se asume paleocauce/bañado permanente real y se conserva.
+//     b) Tierras Bajas (HAND == 0):
+//        - Evalúa frecuencias relativas en la serie: si domina componente
+//          sabánico/abierto (4) pasa a 4; caso contrario pasa a 11
+//          (Pastizal Inundable).
+//     c) Tierra Firme (HAND > 0):
+//        - La condición inundable es un falso positivo. Se asigna por
+//          votación histórica entre Bosque Nativo (3) y Sabana (4).
+//COMENTARIOS Y EXPLICACION DESACTUALIZADOS
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var rasterdir  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER';
+
+var input_name           = 'Paraguay_Col3_step3_11_meandros_v' + versao_out;
+var handAuxName          = 'col_3_classes_hand_v9';
+var output_name          = 'Paraguay_Col3_step3_12_reg8_wooded_flooded_v' + versao_out;
+var meandros_raster_name = 'palmar_infona_24';
+
+var startYear = 1985;
+var endYear   = 2025;
+
+var TARGET_REGION_ID = 'reg_2';
+var HAND_ANEGADO     = 4.8;
+
+// Umbral de ultra-persistencia (60% de la serie histórica)
+var ULTRA_PERSISTENT_THRESHOLD = 0.60;
+
+// Módulos auxiliares
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+
+var visSingle = {
+  min: 0, 
+  max: 69,
+  palette: palettes.get('classification9')
+};
+
+var visMultiband = {
+  min: 0, 
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: band_vis
+};
+
+
+// ============================================================
+//  2. ZONA DE PROTECCIÓN DE MEANDROS
+// ============================================================
+var meandrosRaster = ee.Image(rasterdir + '/' + meandros_raster_name);
+var isInsideProtectedMeanders = meandrosRaster.unmask(0).gt(0);
+
+
+// ============================================================
+//  3. CARGA DE INPUTS
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+var handClasses         = ee.Image(rasterdir + '/' + handAuxName).select('hand_class');
+
+// Región objetivo como máscara raster binaria
+var reg8Feature = region_col3.filter(ee.Filter.eq('reg_id', TARGET_REGION_ID));
+var isReg8 = ee.Image(0).byte().paint(reg8Feature, 1).rename('is_reg8');
+
+print('==== INPUTS ====');
+print('Classification:', dircol_ft + '/' + input_name);
+print('HAND Raster:', rasterdir + '/' + handAuxName);
+print('Región Evaluada:', TARGET_REGION_ID);
+
+
+// ============================================================
+//  4. LISTADO DE BANDAS Y PRE-CÁLCULO DE FRECUENCIAS
+// ============================================================
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return 'classification_' + y; });
+
+var rawBands = {};
+years.forEach(function(y) {
+  rawBands[y] = classificationInput.select('classification_' + y);
+});
+
+// Función de frecuencia con rename('b1') para homogeneidad estricta
+var getFrequency = function(classVal) {
+  var collection = ee.ImageCollection.fromImages(
+    years.map(function(y) {
+      return rawBands[y].eq(classVal).rename('b1');
+    })
+  );
+  return collection.sum().divide(years.length).rename('freq_' + classVal);
+};
+
+print('Precomputando perfiles de frecuencia histórica (1985-2025)...');
+var freq3  = getFrequency(3);   // Bosque nativo
+var freq4  = getFrequency(4);   // Leñosa abierta / Sabana
+var freq6  = getFrequency(6);   // Leñosa inundable
+var freq11 = getFrequency(11);  // Pastizal inundable / Humedal
+var freq12 = getFrequency(12);  // Pastizal / Herbácea
+
+
+// ============================================================
+//  5. ÁRBOL DE DECISIÓN BIOFÍSICO DE REEMPLAZO
+// ============================================================
+// Se usa lte() para capturar todo el rango topográfico anegable hasta 4.8 m
+var isLowland = handClasses.lte(HAND_ANEGADO);
+
+// A. Tierra Firme (HAND > 4.8)
+var replacementTierraFirme = ee.Image(4);
+replacementTierraFirme = replacementTierraFirme.where(
+  freq3.gt(freq4).and(freq3.gt(freq12)), 3
+);
+replacementTierraFirme = replacementTierraFirme.where(
+  freq12.gt(freq4).and(freq12.gt(freq3)), 12
+);
+
+// B. Zonas Bajas / Anegadas (HAND <= 4.8)
+var replacementBajo = ee.Image(11);
+replacementBajo = replacementBajo.where(freq4.gt(freq11), 4);
+replacementBajo = replacementBajo.where(
+  freq12.gt(freq11).and(freq12.gt(freq4)), 12
+);
+
+// C. Integración Final de Reemplazo
+var targetReplacementClass = replacementTierraFirme
+  .where(isLowland, replacementBajo)
+  .toInt8();
+
+// D. Salvaguarda de Ultra-Persistencia y Definición de actionMask
+var isUltraPersistent6 = freq6.gte(ULTRA_PERSISTENT_THRESHOLD);
+
+var actionMask = isReg8.eq(1)
+  .and(isInsideProtectedMeanders.not())
+  .and(isUltraPersistent6.not());
+
+
+// ============================================================
+//  6. APLICACIÓN DE LA REGLA A TODAS LAS BANDAS
+// ============================================================
+print('Aplicando reemplazo contextual a píxeles espurios de clase 6...');
+
+var processedBands = years.map(function(y) {
+  var bName = 'classification_' + y;
+  var bandYear = rawBands[y].toInt8();
+  
+  var isSpurious6 = bandYear.eq(6).and(actionMask);
+  var bandFixed = bandYear.where(isSpurious6, targetReplacementClass);
+  
+  return bandFixed.toInt8().rename(bName);
+});
+
+
+// ============================================================
+//  7. RECOMBINACIÓN FINAL VÍA ADDBANDS
+// ============================================================
+var firstBand = processedBands[0];
+var restOfBands = processedBands.slice(1);
+
+var outputClassification = restOfBands.reduce(function(accImage, currentBand) {
+  return accImage.addBands(currentBand);
+}, firstBand);
+
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Control de Leñosas Inundables en Región 8/reg_2: reclasificación fuera de meandros protegidos.')
+  .set('step', '3_12_reg8_wooded_flooded')
+  .set('input_asset', input_name)
+  .set('hand_aux_asset', handAuxName)
+  .set('target_region_id', TARGET_REGION_ID)
+  .set('ultra_persistent_threshold', ULTRA_PERSISTENT_THRESHOLD);
+
+
+// ============================================================
+//  8. VISUALIZACIÓN DINÁMICA
+// ============================================================
+Map.addLayer(classificationInput, visMultiband, 'Input step3_11 (' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, visMultiband, 'Output step3_12 (' + Y_VIS + ')', true);
+
+var corrected6 = classificationInput.select(band_vis).eq(6)
+  .and(outputClassification.select(band_vis).neq(6));
+Map.addLayer(corrected6.selfMask(), {palette: ['00ffff']}, 'Clase 6 CORREGIDA en ' + Y_VIS + ' (Cian)', true);
+
+Map.addLayer(isInsideProtectedMeanders.selfMask(), {palette: ['00ff00']}, 'Meandros Protegidos (Verde)', false);
+Map.addLayer(isUltraPersistent6.selfMask(), {palette: ['0000ff']}, 'Ultra-persistente 6 protegido (>=60%)', false);
+Map.addLayer(targetReplacementClass, visSingle, 'Mapa de reemplazo sugerido por historial', false);
+Map.addLayer(reg8Feature, {}, 'Límite Región', false);
+
+Map.setOptions('HYBRID');
+
+
+// ============================================================
+//  9. EXPORT NACIONAL (Filtro activo solo en Región 8)
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(), // Exporta todo Paraguay completo
+  scale: 30,
+  maxPixels: 1e13
+});

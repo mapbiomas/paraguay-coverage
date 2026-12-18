@@ -1,0 +1,382 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification/RF_reg_10_v3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_7 - FREQUENCY HIERARCHICAL FILTER (F07)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Filtro de frecuencia temporal que estabiliza clases nativas
+//  oscilantes. La lógica es:
+//
+//  1. Para cada pixel, calcular la frecuencia temporal de cada
+//     clase nativa a lo largo de los 41 años.
+//  2. Sumar frecuencias nativas. Si supera 90%, el pixel es
+//     "nativo estable" — pasa el resto del tiempo en alguna
+//     variante de vegetación natural.
+//  3. Asignar al pixel una "clase nativa dominante" según
+//     jerarquía de umbrales por clase. Las clases al final del
+//     orden ganan (bosque tiene máxima prioridad).
+//  4. Para cada año, corregir el pixel a su dominante SOLO si:
+//     - Es nativa estable
+//     - Es actualmente una clase nativa distinta a la dominante
+//     - NO forma un bloque persistente de 3 años consecutivos
+//       con su clase actual (salvaguarda ecológica)
+//
+//  Casos de uso típicos:
+//    - Pixel oscilando 3-4-3-4 → si predomina 3, se estabiliza a 3
+//    - Pixel oscilando 11-6-11 → si predomina 11, se estabiliza a 11
+//    - Pixel con conversión real 3-3-3-15-15-15 → NO se toca
+//      (15 no es nativa, no aplica el filtro)
+//    - Pixel 3-3-3-4-4-4-3-3-3 → NO se corrige el bloque 4-4-4
+//      (persistencia de 3 años protege)
+//
+//  Input:  Paraguay_Col3_step3_6_temporal_v11
+//  Output: Paraguay_Col3_step3_7_frequency_v11
+//
+//  Base: Cerrado 12 adaptado con leyenda y umbrales PY.
+//
+//  Adaptaciones vs Cerrado 12:
+//    - Clases nativas PY: [3, 4, 6, 11, 12]
+//      (Cerrado usa [3, 4, 11, 12, 50], sin 6 y con 50 restinga)
+//    - Umbrales calibrados para variabilidad chaqueña
+//    - Rango temporal 1985-2025
+//
+//  Decisiones tomadas (documentadas):
+//    - Approach jerárquico (Cerrado), no máxima frecuencia (legacy PY)
+//    - Persistencia incluida (Cerrado), no en legacy PY
+//    - NO años cola separados: step3_6 ya protege años recientes
+//    - NO reglas de transiciones imposibles: van a step3_9/step3_10
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_6_temporal_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_7_frequency_v' + versao_out;
+
+// Rango temporal
+var startYear = 1985;
+var endYear   = 2025;
+
+// Clases nativas de PY
+var FOREST_CLASS      = 3;   // bosque
+var OPEN_WOOD_CLASS   = 4;   // leñosas abiertas
+var FLOOD_WOOD_CLASS  = 6;   // leñosas inundables
+var WETLAND_CLASS     = 11;  // pastizal inundable
+var GRASSLAND_CLASS   = 12;  // pastizal
+
+var nativeClasses = [
+  FOREST_CLASS, OPEN_WOOD_CLASS, FLOOD_WOOD_CLASS,
+  WETLAND_CLASS, GRASSLAND_CLASS
+];
+
+// Umbrales
+var stableNativeThreshold = 90;   // % mínimo de nativas para pixel "estable nativo"
+var forestThreshold       = 60;   // umbral individual para dominancia de bosque
+var openWoodThreshold     = 50;   // leñosas abiertas
+var floodWoodThreshold    = 50;   // leñosas inundables
+var wetlandThreshold      = 50;   // pastizal inundable
+var grasslandThreshold    = 50;   // pastizal
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// Palette
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DEL INPUT
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Bandas del input:', classificationInput.bandNames());
+
+
+// ============================================================
+//  3. HELPERS
+// ============================================================
+var makeYearList = function(startYear, endYear) {
+  var years = [];
+  for (var year = startYear; year <= endYear; year++) { years.push(year); }
+  return years;
+};
+
+var getBandName = function(year) { return 'classification_' + year; };
+
+var getClassMask = function(image, classList) {
+  return image.remap(classList, ee.List.repeat(1, classList.length), 0).eq(1);
+};
+
+var selectYear = function(image, year) {
+  return image.select(getBandName(year));
+};
+
+var buildAnnualStack = function(yearList, functionByYear) {
+  var images = yearList.map(function(year) {
+    return ee.Image(functionByYear(year)).rename(getBandName(year)).byte();
+  });
+  var names = yearList.map(function(year) { return getBandName(year); });
+  return ee.ImageCollection.fromImages(images).toBands().rename(names);
+};
+
+// Calcula la frecuencia temporal (%) de una clase para cada pixel
+var getClassFrequency = function(image, classId, validCount) {
+  var classCount = image.eq(classId).unmask(0).reduce(ee.Reducer.sum());
+  return classCount.divide(validCount).multiply(100).rename('freq_' + classId);
+};
+
+
+// ============================================================
+//  4. CÁLCULO DE FRECUENCIAS
+// ============================================================
+var years = makeYearList(startYear, endYear);
+var bandNames = years.map(function(year) { return getBandName(year); });
+var classification = classificationInput.select(bandNames);
+
+// Número de observaciones válidas por pixel (denominador de frecuencia)
+var validCount = classification.mask().reduce(ee.Reducer.sum()).rename('valid_count');
+
+// Frecuencias individuales por clase nativa
+var forestFreq    = getClassFrequency(classification, FOREST_CLASS,     validCount);
+var openWoodFreq  = getClassFrequency(classification, OPEN_WOOD_CLASS,  validCount);
+var floodWoodFreq = getClassFrequency(classification, FLOOD_WOOD_CLASS, validCount);
+var wetlandFreq   = getClassFrequency(classification, WETLAND_CLASS,    validCount);
+var grasslandFreq = getClassFrequency(classification, GRASSLAND_CLASS,  validCount);
+
+// Frecuencia combinada de todas las nativas
+var nativeFreq = forestFreq
+  .add(openWoodFreq)
+  .add(floodWoodFreq)
+  .add(wetlandFreq)
+  .add(grasslandFreq)
+  .rename('native_frequency');
+
+
+// ============================================================
+//  5. MÁSCARA DE NATIVA ESTABLE
+// ============================================================
+// Pixels donde la vegetación nativa domina >= 90% de la serie
+var stableNativeMask = nativeFreq
+  .gte(stableNativeThreshold)
+  .updateMask(validCount.gt(0))
+  .rename('stable_native')
+  .byte();
+
+
+// ============================================================
+//  6. ASIGNACIÓN JERÁRQUICA DE CLASE DOMINANTE
+// ============================================================
+// Orden de where: las últimas sobrescriben las anteriores.
+// Bosque al final = máxima prioridad si supera su umbral.
+//
+// Orden lógico:
+//   12 (pastizal) - menor prioridad
+//   11 (pastizal inundable)
+//   6  (leñosa inundable)
+//   4  (leñosa abierta)
+//   3  (bosque) - máxima prioridad al final
+var stableNativeClass = ee.Image(0)
+  .where(stableNativeMask.eq(1).and(grasslandFreq.gte(grasslandThreshold)), GRASSLAND_CLASS)
+  .where(stableNativeMask.eq(1).and(wetlandFreq  .gte(wetlandThreshold)),   WETLAND_CLASS)
+  .where(stableNativeMask.eq(1).and(floodWoodFreq.gte(floodWoodThreshold)), FLOOD_WOOD_CLASS)
+  .where(stableNativeMask.eq(1).and(openWoodFreq .gte(openWoodThreshold)),  OPEN_WOOD_CLASS)
+  .where(stableNativeMask.eq(1).and(forestFreq   .gte(forestThreshold)),    FOREST_CLASS)
+  .updateMask(validCount.gt(0))
+  .rename('stable_native_class')
+  .byte();
+
+// Enmascarar píxeles que no cumplieron ningún umbral (quedaron en 0)
+stableNativeClass = stableNativeClass.updateMask(stableNativeClass.neq(0));
+
+
+// ============================================================
+//  7. FUNCIÓN DE PERSISTENCIA (3 años consecutivos)
+// ============================================================
+// Verifica si el pixel forma un bloque de 3 años consecutivos
+// con la clase que tiene en el año actual. Se chequean 3 ventanas:
+//   backward: [year-2, year-1, year]
+//   centered: [year-1, year, year+1]
+//   forward:  [year, year+1, year+2]
+// Si CUALQUIERA se cumple con la clase actual siendo nativa,
+// el pixel se considera persistente y NO se corrige.
+var getPersistentNativeMask = function(image, year, current) {
+  var persistent = ee.Image(0);
+
+  if (year >= startYear + 2) {
+    var previous1 = selectYear(image, year - 1);
+    var previous2 = selectYear(image, year - 2);
+    var previousWindow = current.eq(previous1).and(current.eq(previous2));
+    persistent = persistent.or(previousWindow);
+  }
+
+  if (year >= startYear + 1 && year <= endYear - 1) {
+    var previous = selectYear(image, year - 1);
+    var next     = selectYear(image, year + 1);
+    var centeredWindow = current.eq(previous).and(current.eq(next));
+    persistent = persistent.or(centeredWindow);
+  }
+
+  if (year <= endYear - 2) {
+    var next1 = selectYear(image, year + 1);
+    var next2 = selectYear(image, year + 2);
+    var nextWindow = current.eq(next1).and(current.eq(next2));
+    persistent = persistent.or(nextWindow);
+  }
+
+  // Solo cuenta como persistente si la clase actual es nativa
+  return persistent.and(getClassMask(current, nativeClasses));
+};
+
+
+// ============================================================
+//  8. FUNCIÓN DE FILTRO POR AÑO
+// ============================================================
+var applyFrequencyFilter = function(year) {
+  var bandName = getBandName(year);
+  var current = selectYear(classification, year);
+
+  var currentIsNative   = getClassMask(current, nativeClasses);
+  var persistentNative  = getPersistentNativeMask(classification, year, current);
+
+  // Aplica corrección si:
+  //  - Existe stableNativeClass asignado (mask válida)
+  //  - AND la clase actual es nativa
+  //  - AND NO es persistente
+  var applyFilter = stableNativeClass.mask()
+    .and(currentIsNative)
+    .and(persistentNative.not());
+
+  // Reemplazar por la clase nativa dominante
+  var corrected = current
+    .where(applyFilter, stableNativeClass)
+    .rename(bandName)
+    .byte();
+
+  return corrected;
+};
+
+
+// ============================================================
+//  9. APLICACIÓN Y RECOMPOSICIÓN
+// ============================================================
+var filtered = buildAnnualStack(years, applyFrequencyFilter);
+
+
+// ============================================================
+//  10. METADATA
+// ============================================================
+filtered = filtered
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Frequency hierarchical filter (estabiliza nativas oscilantes con dominante jerárquica)')
+  .set('step', '3_7_frequency')
+  .set('input_asset', input_name)
+  .set('native_classes', nativeClasses.join(','))
+  .set('stable_native_threshold', stableNativeThreshold)
+  .set('forest_threshold',    forestThreshold)
+  .set('open_wood_threshold', openWoodThreshold)
+  .set('flood_wood_threshold', floodWoodThreshold)
+  .set('wetland_threshold',   wetlandThreshold)
+  .set('grassland_threshold', grasslandThreshold);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', filtered.bandNames());
+
+
+// ============================================================
+//  11. VISUALIZACIÓN
+// ============================================================
+// Capas de diagnóstico para verificar la lógica del filtro
+
+// Frecuencia total de nativas (% del tiempo el pixel fue alguna nativa)
+Map.addLayer(nativeFreq,
+  {min: 0, max: 100, palette: ['ffffff', 'ffff00', '008000']},
+  'Native frequency (%)', false);
+
+// Máscara de píxeles nativos estables (≥ threshold)
+Map.addLayer(stableNativeMask.selfMask(),
+  {palette: ['00ff00']},
+  'Stable native mask (>=' + stableNativeThreshold + '%)', false);
+
+// Clase nativa dominante asignada por pixel
+Map.addLayer(stableNativeClass,
+  {min: 3, max: 12, palette: palettes.get('classification9')},
+  'Stable native class (dominante)', false);
+
+// Input y output para año pivote
+Map.addLayer(classificationInput, vis, 'Input step3_6 (año 2020)', false);
+Map.addLayer(filtered, vis, 'Output step3_7 (año 2020)', true);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  12. DIAGNÓSTICO CUANTITATIVO (opcional, deshabilitado por default)
+// ============================================================
+var DIAG_ENABLE = false;
+var DIAG_SCALE  = 500;
+var DIAG_TILE   = 16;
+
+if (DIAG_ENABLE) {
+  var Y_DIAG = 2020;
+  var band_diag = 'classification_' + Y_DIAG;
+  var input_year_diag  = classificationInput.select(band_diag);
+  var output_year_diag = filtered.select(band_diag);
+  var changed = input_year_diag.neq(output_year_diag);
+
+  var haChanged = ee.Image.pixelArea().divide(10000).updateMask(changed)
+    .reduceRegion({
+      reducer:    ee.Reducer.sum(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+
+  print('==== DIAGNÓSTICO step3_7 (año ' + Y_DIAG + ', escala ' + DIAG_SCALE + 'm) ====');
+  print('Hectáreas modificadas:', haChanged);
+}
+
+
+// ============================================================
+//  13. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: filtered,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

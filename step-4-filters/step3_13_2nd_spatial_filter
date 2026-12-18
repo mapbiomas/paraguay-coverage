@@ -1,0 +1,237 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification/RF_reg_10_v3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_13 - 2nd ESPACIAL FINAL
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Última limpieza espacial del pipeline. Elimina manchas
+//  residuales pequeñas (≤ 5 píxeles, ~0.45 ha) reemplazándolas
+//  por la clase mayoritaria de un vecindario 3x3 (focalMode).
+//
+//  Es más estricto que step3_2 (spatial1) que usa UMM = 6.
+//  La razón: si un patch sobrevivió a todos los filtros
+//  temporales y espaciales previos y sigue siendo ≤ 5 píxeles,
+//  con altísima probabilidad es ruido residual.
+//
+//  Clases protegidas: [3, 6, 11, 26] (bosque, leñosa inundable,
+//  pastizal inundable, agua). Pueden aparecer legítimamente
+//  como manchas pequeñas (bosque de galería, humedales de
+//  meandro, cuerpos de agua chicos) y NO se limpian.
+//
+//  Base: cerrado_col11/17_2ndSpatial.js (lógica de protección)
+//        + chaco_ar/Filtro_13_EspacialFinal.js (umbral 5,
+//        kernel 3x3).
+//
+//  Adaptaciones vs referentes:
+//    - Rango temporal 1985-2025 (41 años)
+//    - Clases protegidas de PY (no las del Cerrado)
+//    - Sin conversión 15/18→21 del Cerrado (PY no tiene clase 21)
+//    - Batch en memoria JS para reducir el árbol de operaciones
+//
+//  Input:      Paraguay_Col3_step3_12_temporal_1solo_v11
+//  Output:     Paraguay_Col3_step3_13_espacial_final_v11
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_12_reg8_wooded_flooded_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_13_espacial_final_v' + versao_out;
+
+var startYear = 1985;
+var endYear   = 2025;
+
+// ============================================================
+//  PARÁMETROS AJUSTABLES
+// ============================================================
+// Umbral: manchas de este tamaño o menor se limpian.
+// 5 px ≈ 0.45 ha a 30 m. Convención Chaco AR para sweep final,
+// más estricto que step3_2 (6 px).
+var UMM_PX = 5;
+
+// Clases protegidas: no se limpian aunque sean manchas pequeñas.
+var PROTECTED_CLASSES = [3, 6, 11, 26];
+
+// Radio del kernel para focalMode. 1 = 3x3 (9 píxeles), estándar.
+var KERNEL_RADIUS = 1;
+
+// Conectividad para connectedPixelCount:
+//   true  = 8-neighbor (incluye diagonales, más conservador)
+//   false = 4-neighbor (solo lados, más agresivo)
+var EIGHT_CONNECTED = true;
+
+// Límite máximo de píxeles conectados a contar (no afecta el
+// umbral, solo trunca patches muy grandes por eficiencia).
+var CONNECTED_MAX_SIZE = 100;
+
+
+// Otros
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DE INPUT
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+
+
+// ============================================================
+//  3. HELPERS Y ARRAY DE BANDAS
+// ============================================================
+var getBandName = function(year) { return 'classification_' + year; };
+
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return getBandName(y); });
+
+var classification = classificationInput.select(bandNames);
+
+var bandsArray = years.map(function(y) {
+  return classification.select(getBandName(y));
+});
+
+var getBand = function(year) { return bandsArray[year - startYear]; };
+var setBand = function(year, img) { bandsArray[year - startYear] = img; };
+
+
+// ============================================================
+//  4. FUNCIÓN DE FILTRO ESPACIAL POR AÑO
+// ============================================================
+//  Para una banda anual:
+//    1. Calcular connectedPixelCount (identifica manchas)
+//    2. Calcular focalMode (clase mayoritaria de la vecindad)
+//    3. Máscara: patches ≤ UMM_PX AND clase no protegida
+//    4. Reemplazar en la máscara por focalMode
+// ============================================================
+var applySpatialFilter = function(bandImg) {
+  // Tamaño de las manchas conectadas
+  var patches = bandImg.connectedPixelCount(CONNECTED_MAX_SIZE, EIGHT_CONNECTED);
+
+  // Clase mayoritaria de vecindario 3x3
+  var mode = bandImg.focalMode(KERNEL_RADIUS, 'square', 'pixels');
+
+  // Píxeles de clases protegidas (NO limpiar)
+  var isProtected = bandImg
+    .remap(PROTECTED_CLASSES, ee.List.repeat(1, PROTECTED_CLASSES.length), 0)
+    .eq(1);
+
+  // Píxeles a reemplazar: manchas pequeñas Y no protegidas
+  var toReplace = patches.lte(UMM_PX).and(isProtected.not());
+
+  // Aplicar reemplazo
+  return bandImg.where(toReplace, mode);
+};
+
+
+// ============================================================
+//  5. EJECUCIÓN POR AÑO
+// ============================================================
+print('Aplicando sweep espacial a ' + years.length + ' años (UMM = ' + UMM_PX + ' px)');
+for (var yi = 0; yi < years.length; yi++) {
+  var year = years[yi];
+  var filtered = applySpatialFilter(getBand(year));
+  setBand(year, filtered);
+}
+
+
+// ============================================================
+//  6. RECOMBINACIÓN FINAL
+// ============================================================
+var namedBands = bandsArray.map(function(bandImg, idx) {
+  return bandImg.toInt8().rename(bandNames[idx]);
+});
+
+var outputClassification = ee.ImageCollection.fromImages(namedBands)
+  .toBands()
+  .rename(bandNames);
+
+
+// ============================================================
+//  7. METADATA
+// ============================================================
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Sweep espacial final: connectedPixelCount <= 5 + focalMode 3x3, protegidas [3,6,11,26]')
+  .set('step', '3_13_espacial_final')
+  .set('input_asset', input_name)
+  .set('umm_px', UMM_PX)
+  .set('protected_classes', PROTECTED_CLASSES.join(','))
+  .set('kernel_radius', KERNEL_RADIUS)
+  .set('eight_connected', EIGHT_CONNECTED ? 'true' : 'false')
+  .set('connected_max_size', CONNECTED_MAX_SIZE);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+
+
+// ============================================================
+//  8. VISUALIZACIÓN
+// ============================================================
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+
+Map.addLayer(classificationInput, vis, 'Input step3_12 (' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, vis, 'Output step3_13 (' + Y_VIS + ')', false);
+
+// Máscara de píxeles reemplazados en año pivote
+var input_year_vis  = classificationInput.select(band_vis);
+var output_year_vis = outputClassification.select(band_vis);
+var changed = input_year_vis.neq(output_year_vis);
+Map.addLayer(changed.selfMask(),
+  {palette: ['ff00ff']},
+  'Pixeles CAMBIADOS por step3_13 en ' + Y_VIS + ' (magenta)',
+  false);
+
+// Diagnóstico: tamaño de patches en año pivote
+var patches_vis = input_year_vis.connectedPixelCount(CONNECTED_MAX_SIZE, EIGHT_CONNECTED);
+Map.addLayer(patches_vis,
+  {min: 1, max: 20, palette: ['ff0000', 'ffff00', '00ff00']},
+  'Patches size ' + Y_VIS + ' (rojo=chico, verde=grande)',
+  false);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  9. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

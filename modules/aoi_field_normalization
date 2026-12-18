@@ -1,0 +1,59 @@
+/*
+Author: Benitez, Camilo (2025)
+Project: MapBiomas Paraguay
+Utility: Normalizar nombres de regiones (Zona_X -> reg_X)
+version: 1.0
+
+Este módulo provee helpers para unificar el campo 'reg_id' de los
+vectores de límite operativo, reemplazando prefijos 'Zona_' por 'reg_'.
+
+API principal:
+  - exports.normalizeRegId(fc, optPropName)
+  - exports.loadRegionCol3Fixed()
+
+Ejemplos de uso:
+  var reg = require('users/benitezrcamilo/MapBiomasPY:collection3/utils/regions_regid');
+  var region_col3 = reg.loadRegionCol3Fixed();
+  var limit = region_col3.filterMetadata('reg_id', 'equals', 'reg_20');
+*/
+
+// --------------------------------------------------------------------
+// Normaliza 'reg_id': "Zona_20" -> "reg_20" (o el nombre de propiedad que pases)
+// --------------------------------------------------------------------
+exports.normalizeRegId = function (fc, optPropName) {
+  var propName = optPropName || 'reg_id';
+
+  fc = ee.FeatureCollection(fc);
+
+  return fc.map(function (f) {
+    var id  = ee.String(f.get(propName));
+    // si no tiene la propiedad, devolvemos el feature igual
+    var has = f.propertyNames().contains(propName);
+
+    return ee.Feature(
+      ee.Algorithms.If(
+        has,
+        // reemplaza solo el prefijo 'Zona_' si existe
+        f.set(propName, id.replace('Zona_', 'reg_')),
+        f
+      )
+    );
+  });
+};
+
+// --------------------------------------------------------------------
+// Helper específico para el límite operativo de COL3
+// --------------------------------------------------------------------
+var REGION_COL3_ASSET =
+  'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/VECTOR/lim_operativo_col3_buff3k';
+
+/**
+ * Carga el límite operativo de COL3 y normaliza reg_id (Zona_XX -> reg_XX)
+ */
+exports.loadRegionCol3Fixed = function () {
+  var raw = ee.FeatureCollection(REGION_COL3_ASSET);
+  return exports.normalizeRegId(raw, 'reg_id');
+};
+
+// por si más adelante quieres reusar la ruta:
+exports.REGION_COL3_ASSET = REGION_COL3_ASSET;

@@ -1,0 +1,366 @@
+// ============================================================
+//  INSPECTOR DE TRAYECTORIA - MapBiomas Paraguay Colección 3
+// ============================================================
+//  Adaptado del inspector Col1 (mb_py_col1-f3.txt).
+//
+//  Cambios vs versión original:
+//    - Apunta a assets del pipeline Col3 (2 assets configurables)
+//    - Rango temporal 1985-2024 (viewWindow ajustado)
+//    - Leyenda PY reducida a clases usadas en Col3
+//    - Sin filtro integrado — solo muestra los 2 assets configurados
+//      lado a lado para comparación
+//
+//  Uso:
+//    1. Configurar los 2 assets a comparar (INPUT_A e INPUT_B)
+//    2. Correr el script
+//    3. Hacer click en cualquier pixel del mapa
+//    4. Se abren 2 gráficos: uno para cada asset
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN - Assets a comparar
+// ============================================================
+var dircol_ft = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+// Asset A: el más "crudo" (por ejemplo antes de un filtro específico)
+var INPUT_A_NAME    = 'Paraguay_Col3_step3_11_meandros_v12';
+var INPUT_A_LABEL   = 'step3_11';
+
+// Asset B: el resultado a comparar (por ejemplo después de un filtro)
+var INPUT_B_NAME    = 'Paraguay_Col3_step3_12_temporal_1solo_v12';
+var INPUT_B_LABEL   = 'step3_12';
+
+var input_A = ee.Image(dircol_ft + '/' + INPUT_A_NAME);
+var input_B = ee.Image(dircol_ft + '/' + INPUT_B_NAME);
+
+// Rango temporal
+var startYear = 1985;
+var endYear   = 2024;
+var yearVis   = 2020;
+
+// Límites Paraguay
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+var paraguay    = region_col3.geometry();
+
+
+// ============================================================
+//  2. PALETA Y VISUALIZACIÓN
+// ============================================================
+var Palettes = require('users/mapbiomas/modules:Palettes.js');
+var palette = Palettes.get('classification8');
+
+var vis = {
+    'bands': ['classification_' + yearVis],
+    'min': 0,
+    'max': 62,
+    'palette': palette,
+    'format': 'png'
+};
+
+// Capa base para navegación
+Map.addLayer(input_B.clip(paraguay), vis, INPUT_B_LABEL + ' (' + yearVis + ')');
+Map.addLayer(input_A.clip(paraguay), vis, INPUT_A_LABEL + ' (' + yearVis + ')', false);
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+Map.setOptions('HYBRID');
+
+
+// ============================================================
+//  3. INSPECTOR DE TRAYECTORIA
+// ============================================================
+var Chart = {
+
+    options: {
+        'title': 'Inspector',
+        'legend': 'none',
+        'chartArea': {
+            left: 30,
+            right: 2,
+        },
+        'titleTextStyle': {
+            color: '#ffffff',
+            fontSize: 10,
+            bold: true,
+            italic: false
+        },
+        'tooltip': {
+            textStyle: {
+                fontSize: 10,
+            },
+        },
+        'backgroundColor': '#21242E',
+        'pointSize': 6,
+        'crosshair': {
+            trigger: 'both',
+            orientation: 'vertical',
+            focused: { color: '#dddddd' }
+        },
+        'hAxis': {
+            slantedTextAngle: 90,
+            slantedText: true,
+            textStyle: {
+                color: '#ffffff',
+                fontSize: 8,
+                fontName: 'Arial',
+                bold: false,
+                italic: false
+            },
+            titleTextStyle: {
+                color: '#ffffff',
+                fontSize: 10,
+                fontName: 'Arial',
+                bold: true,
+                italic: false
+            },
+            viewWindow: {
+                max: endYear - startYear + 1,   // 40 años (1985-2024)
+                min: 0
+            },
+            gridlines: {
+                color: '#21242E',
+                interval: 1
+            },
+            minorGridlines: { color: '#21242E' }
+        },
+        'vAxis': {
+            title: 'Clase',
+            textStyle: {
+                color: '#ffffff',
+                fontSize: 10,
+                bold: false,
+                italic: false
+            },
+            titleTextStyle: {
+                color: '#ffffff',
+                fontSize: 10,
+                bold: false,
+                italic: false
+            },
+            viewWindow: {
+                max: 30,   // clases PY llegan a 26
+                min: 0
+            },
+            gridlines: {
+                color: '#21242E',
+                interval: 2
+            },
+            minorGridlines: { color: '#21242E' }
+        },
+        'lineWidth': 0,
+        'height': '150px',
+        'margin': '0px 0px 0px 0px',
+        'series': {
+            0: { color: '#21242E' }
+        },
+    },
+
+    data: {
+        imageA: null,
+        imageB: null,
+        point: null
+    },
+
+    // Leyenda PY - solo clases usadas en Col3
+    legend: {
+        0:  { 'color': palette[0],  'name': 'Sin datos' },
+        3:  { 'color': palette[3],  'name': 'Bosque (Leñosas cerradas)' },
+        4:  { 'color': palette[4],  'name': 'Leñosas abiertas' },
+        6:  { 'color': palette[6],  'name': 'Leñosas inundables' },
+        9:  { 'color': palette[9],  'name': 'Plantación forestal' },
+        11: { 'color': palette[11], 'name': 'Pastizal inundable' },
+        12: { 'color': palette[12], 'name': 'Pastizal' },
+        15: { 'color': palette[15], 'name': 'Pastura' },
+        18: { 'color': palette[18], 'name': 'Agricultura' },
+        22: { 'color': palette[22], 'name': 'Area sin vegetacion' },
+        26: { 'color': palette[26], 'name': 'Agua' }
+    },
+
+    // Fallback para clases no mapeadas en la leyenda
+    getLegendEntry: function (classId) {
+        if (Chart.legend[classId] !== undefined) {
+            return Chart.legend[classId];
+        }
+        return { 'color': '#888888', 'name': 'Clase ' + classId };
+    },
+
+    loadData: function () {
+        Chart.data.imageA = input_A;
+        Chart.data.imageB = input_B;
+    },
+
+    init: function () {
+        Chart.loadData();
+        Chart.ui.init();
+    },
+
+    getSamplePoint: function (image, points) {
+        return image.sampleRegions({
+            'collection': points,
+            'scale': 30,
+            'geometries': true
+        });
+    },
+
+    ui: {
+
+        init: function () {
+            Chart.ui.form.init();
+            Chart.ui.activateMapOnClick();
+        },
+
+        activateMapOnClick: function () {
+
+            Map.onClick(
+                function (coords) {
+                    var point = ee.Geometry.Point(coords.lon, coords.lat);
+
+                    // Renombrar bandas de 'classification_YYYY' a 'YYYY' para el eje X
+                    var bandNames = Chart.data.imageA.bandNames();
+
+                    var newBandNames = bandNames.map(
+                        function (bandName) {
+                            var name = ee.String(ee.List(ee.String(bandName).split('_')).get(1));
+                            return name;
+                        }
+                    );
+
+                    var imageA = Chart.data.imageA.select(bandNames, newBandNames);
+                    var imageB = Chart.data.imageB.select(bandNames, newBandNames);
+
+                    // Actualizar ambos gráficos
+                    Chart.ui.inspect(Chart.ui.form.chartInspectorB, imageB, point, 1.0);
+                    Chart.ui.inspect(Chart.ui.form.chartInspectorA, imageA, point, 1.0);
+
+                    // Mostrar coordenadas en consola para trazabilidad
+                    print('Pixel clickeado - lat:', coords.lat, 'lon:', coords.lon);
+                }
+            );
+
+            Map.style().set('cursor', 'crosshair');
+        },
+
+        refreshGraph: function (chart, sample, opacity) {
+
+            sample.evaluate(
+                function (featureCollection) {
+
+                    if (featureCollection !== null && featureCollection.features.length > 0) {
+
+                        var pixels = featureCollection.features.map(
+                            function (features) {
+                                return features.properties;
+                            }
+                        );
+
+                        var bands = Object.getOwnPropertyNames(pixels[0]);
+
+                        // Ordenar años numéricamente
+                        bands.sort(function(a, b) {
+                            return parseInt(a, 10) - parseInt(b, 10);
+                        });
+
+                        // Datos: [año, clase]
+                        var dataTable = bands.map(
+                            function (band) {
+                                var value = pixels.map(
+                                    function (pixel) {
+                                        return pixel[band];
+                                    }
+                                );
+                                return [band].concat(value);
+                            }
+                        );
+
+                        // Estilo por punto (color según clase) y tooltip
+                        dataTable = dataTable.map(
+                            function (point) {
+                                var classId = point[1];
+                                var entry = Chart.getLegendEntry(classId);
+
+                                var style = 'point {size: 4; fill-color: ' + entry.color +
+                                            '; opacity: ' + opacity + '}';
+                                var tooltip = 'año: ' + point[0] +
+                                              ', clase: [' + classId + '] ' + entry.name;
+
+                                return point.concat(style).concat(tooltip);
+                            }
+                        );
+
+                        var headers = [
+                            'año',
+                            'clase',
+                            { 'type': 'string', 'role': 'style' },
+                            { 'type': 'string', 'role': 'tooltip' }
+                        ];
+
+                        dataTable = [headers].concat(dataTable);
+
+                        chart.setDataTable(dataTable);
+                    }
+                }
+            );
+        },
+
+        refreshMap: function () {
+
+            var pointLayer = Map.layers().filter(
+                function (layer) {
+                    return layer.get('name') === 'Pixel';
+                }
+            );
+
+            if (pointLayer.length > 0) {
+                Map.remove(pointLayer[0]);
+            }
+            Map.addLayer(Chart.data.point, { color: 'red' }, 'Pixel');
+        },
+
+        inspect: function (chart, image, point, opacity) {
+            Chart.data.point = Chart.getSamplePoint(image, ee.FeatureCollection(point));
+            Chart.ui.refreshMap(Chart.data.point);
+            Chart.ui.refreshGraph(chart, Chart.data.point, opacity);
+        },
+
+        form: {
+
+            init: function () {
+
+                Chart.ui.form.panelChart.add(Chart.ui.form.chartInspectorA);
+                Chart.ui.form.panelChart.add(Chart.ui.form.chartInspectorB);
+
+                Chart.options.title = INPUT_A_LABEL;
+                Chart.ui.form.chartInspectorA.setOptions(Chart.options);
+
+                Chart.options.title = INPUT_B_LABEL;
+                Chart.ui.form.chartInspectorB.setOptions(Chart.options);
+
+                Map.add(Chart.ui.form.panelChart);
+            },
+
+            panelChart: ui.Panel({
+                'layout': ui.Panel.Layout.flow('vertical'),
+                'style': {
+                    'width': '450px',
+                    'position': 'bottom-right',
+                    'margin': '0px 0px 0px 0px',
+                    'padding': '0px',
+                    'backgroundColor': '#21242E'
+                },
+            }),
+
+            chartInspectorA: ui.Chart([
+                ['Serie', ''],
+                ['', -1000],
+            ]),
+
+            chartInspectorB: ui.Chart([
+                ['Serie', ''],
+                ['', -1000],
+            ])
+        }
+    }
+};
+
+Chart.init();

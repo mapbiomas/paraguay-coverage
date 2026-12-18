@@ -1,0 +1,118 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+var output_asset = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/STABLE'
+
+/**
+ * MapBiomas Paraguay - Collection 3
+ * Exportacion del mapa estable base a partir del mapa de Collection 2 (asset publico).
+ *
+ * Salida: GENERAL/STABLE
+ */
+
+var stable_map_out_version = '3'
+
+var stable_map_name = 'paraguay_STABLE_MAP_col2_v'+stable_map_out_version
+
+// Collection 2 public asset
+//var classified_stack = ee.Image('projects/mapbiomas-public/assets/paraguay/collection2/mapbiomas_paraguay_collection2_integration_v1')
+var classified_stack = ee.Image('projects/ee-benitezrcamilo/assets/MB_PY_assets_union/IntegracionParaguay_col2_v1')
+// Import the palettes module
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+
+// Define the palettes for visualization
+var vis = {'min': 0,'max': 69,'palette': palettes.get('classification9'), format: 'png'};
+
+/**
+ * Calculates the number of distinct land cover classes per pixel across all years.
+ *
+ * @param {ee.Image} image - The image stack with classification bands for each year.
+ * @returns {ee.Image} An image with a single band 'number_of_classes'.
+ */
+var calculateNumberOfClasses = function (image) {
+    var n_classes = image.reduce(ee.Reducer.countDistinctNonNull());
+    return n_classes.rename('number_of_classes');
+};
+
+// Count of distinct classes per pixel
+var n_classes = calculateNumberOfClasses(classified_stack);
+
+// ========================
+// Stable Map Generation
+// ========================
+
+// Retain only the pixels that maintain the same class across all years.
+var stable = classified_stack
+    .multiply(n_classes.eq(1))
+    .select(0)                  // Selects the first band as the representative class
+    .selfMask()                 // Masks pixels with no stable classification
+    .rename('stable');
+
+// Display the stable map on the Map viewer.
+var clase_masked = stable.updateMask(stable.eq(65));
+
+var claseAEliminar1 = 48
+var claseAEliminar2 = 65
+
+var lulc_sin_clase1 = stable.updateMask(stable.neq(claseAEliminar1));
+var lulc_sin_clase2 = lulc_sin_clase1.updateMask(lulc_sin_clase1.neq(claseAEliminar2));
+
+    stable = lulc_sin_clase2
+    
+    //Remap para corregir ID de clases
+    var lulc_remap = stable.remap([3,4,6,9,11,12,15,19,22,26,33], [3,4,6,9,11,12,15,18,22,26,26]);
+    stable = lulc_remap.rename('stable')
+
+
+
+//Map.addLayer(lulc_sin_clase2, {}, 'Mapa sin clases irrelevantes');
+Map.addLayer(stable, vis, 'stable', true);
+//Map.addLayer(clase_masked, vis, 'class filtered', true);
+
+Export.image.toAsset({
+    image: stable,
+    description: stable_map_name,
+    assetId: output_asset + '/' + stable_map_name,
+    scale: 30,
+    pyramidingPolicy: {
+        '.default': 'sample'
+    },
+    maxPixels: 1e13,
+    region: geometry
+});
+
+var s = stable.select('stable')
+// -----------------------------------------------------------------------------
+// 2) Clases únicas de la imagen STABLE (1 banda)
+// -----------------------------------------------------------------------------
+var stableBandName = ee.String(s.bandNames().get(0));
+
+var stableHist = s.reduceRegion({
+  reducer: ee.Reducer.frequencyHistogram(),
+  geometry: geometry,
+  scale: 500,         // más grueso; 30m no es necesario para listar clases
+  maxPixels: 1e13,
+  tileScale: 4,
+  bestEffort: true
+});
+
+var stableDict = ee.Dictionary(stableHist.get(stableBandName));
+
+var stableClasses = stableDict.keys()
+  .map(function(x){ return ee.Number.parse(ee.String(x)); })
+  .distinct()
+  .sort();
+
+print('Clases únicas STABLE:', stableClasses);

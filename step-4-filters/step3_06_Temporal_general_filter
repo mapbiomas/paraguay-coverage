@@ -1,0 +1,790 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = /* color: #d63000 */ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_6 - TEMPORAL GENERAL FILTER
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Filtro temporal principal del pipeline. Aplica reglas de
+//  consistencia temporal mediante ventanas kernel 5, 4 y 3 años
+//  sobre cada clase en orden jerárquico, con correcciones
+//  específicas para años de borde (primero y último) y
+//  protección explícita de conversiones antrópicas recientes.
+//
+//  Después del pipeline general, se aplican EXCEPCIONES
+//  ESPECÍFICAS PY que atacan patrones que el cleanup general
+//  no captura:
+//    - [3, 18, 3]     → [3, 3, 3]      (agricultura intrusa)
+//    - [3, 15, 3]     → [3, 3, 3]      (pastura intrusa)
+//    - [3, 18, 18, 3] → [3, 3, 3, 3]   (agricultura intrusa doble)
+//
+//  Las excepciones de plantación (9-3-9, 9-3-3-9) NO van acá —
+//  se aplican en step3_10 silvicultura porque son reglas de
+//  trayectoria más específicas de la clase 9.
+//
+//  MODOS DE OPERACIÓN CONFIGURABLES (para experimentación):
+//
+//  W5_ENABLE (default true):
+//    - true:  aplica W5 general (Cerrado 13) para todas las clases.
+//    - false: no aplica W5. Útil si W5 sobre-corrige en clases
+//             inestables (12, 22).
+//
+//  W4_MODE (default 'selective'):
+//    - 'selective': solo caso 3-agro-agro-3 (legacy PY).
+//                   El equipo de Col1/2 detectó que W4 general
+//                   generaba falsos positivos y restringió a este
+//                   caso. Es el default conservador.
+//    - 'general':   W4 completo (Cerrado 13) para todas las clases.
+//                   Usar solo para comparar en Col3 si la mejora
+//                   del clasificador hace viable la versión general.
+//    - 'off':       no aplica W4.
+//
+//  W3 se aplica siempre (es la operación menos agresiva).
+//
+//  Input:  Paraguay_Col3_step3_5_transitions_v9
+//  Output: Paraguay_Col3_step3_6_temporal_v9
+//
+//  Base: Cerrado 13 + W4 selectivo del legacy PY step3_5_v2 +
+//        excepciones PY del step3_7 legacy
+//
+//  Adaptaciones vs Cerrado 13:
+//    - Rango temporal 1985-2025 (no 1985-2025)
+//    - midEnd = 2023 (protege últimos 3 años del cleanup general)
+//    - classOrder ajustada a leyenda PY: nativas al final
+//    - protectAnthropicFrom = 2023 (protege 15, 18, 9 en años
+//      recientes de sobrescritura por clases nativas)
+//    - Clase 21 (Cerrado) NO existe en PY, todas las referencias
+//      reemplazadas por lógica sobre clases antrópicas [15, 18, 9]
+//    - Excepciones PY específicas aplicadas al final
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_5_transitions_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_6_temporal_v' + versao_out;
+
+// Rango temporal
+var startYear = 1985;
+var endYear   = 2025;
+
+// ============================================================
+//  FLAGS DE COMPARACIÓN (para experimentar en Col3)
+// ============================================================
+// Ver header del script para detalles de cada modo.
+var W5_ENABLE = false;              // true / false
+var W4_MODE   = 'selective';       // 'selective' / 'general' / 'off'
+var EDGE_TAIL_ENABLE = false;      // true / false (desactivado por decisión del equipo)
+
+// ============================================================
+// EXCEPCIONES ESPECÍFICAS (input del equipo)
+// ============================================================
+// W3: patrones C-X-C que NO se corrigen aunque cumplan la condición
+// general. Se listan como [C, X, C] o representados como '{C}-{X}-{C}'.
+// Justificación: transiciones ecológicas legítimas (agua estacional en
+// pastizal inundable o en área sin vegetación).
+var W3_SKIP_PATTERNS = [
+  '11-26-11',   // Pastizal inundable → Agua → Pastizal inundable
+  '22-26-22',    // Área sin vegetación → Agua → Área sin vegetación
+  '9-3-9'
+];
+
+// Last Year: patrones A-A-X que NO se corrigen en 2023-2025, aunque
+// X no sea antrópica protegida. Justificación: transiciones
+// ecológicamente plausibles (bosque a nativa cercana, degradación
+// natural, etc.) que no deben forzarse a A.
+var LAST_YEAR_SKIP_PATTERNS = [
+  '3-3-4',   '3-3-6',   '3-3-11',  '3-3-12',  '3-3-22',  '3-3-26',
+  '4-4-22',  '6-6-22',  '9-9-22',
+  '11-11-26',
+  '12-12-22', '15-15-22',
+  '22-22-11', '22-22-12', '22-22-26'
+];
+
+// Last Year: patrones A-A-X que SÍ se corrigen aunque X sea antrópica
+// protegida (excepciones a la salvaguarda general). Justificación:
+// transición ecológicamente imposible (agua a plantación o pastura).
+var LAST_YEAR_FORCE_PATTERNS = [
+  '26-26-9',    // Agua → Agua → Plantación
+  '26-26-15'    // Agua → Agua → Pastura
+];
+
+// W4 selective: clase estable y clases intrusas del patrón
+// 3-B-B-3 → 3-3-3-3
+var W4_STABLE_CLASS = 3;
+var W4_INTRUDER_CLASSES = [15, 18];    // pastura, agricultura
+// (clase 9 excluida — plantación tiene lógica propia en step3_10)
+
+// Último año donde el sliding window general opera libremente.
+// Los años posteriores (2024, 2025) solo se tocan por edge/last/anchor.
+var midEnd = 2023;
+
+// A partir de este año, las clases nativas NO pueden sobrescribir
+// clases antrópicas confirmadas (15, 18, 9). Protege deforestación
+// y conversiones recientes.
+var protectAnthropicFrom = 2023;
+
+// Jerarquía de clases para overwrite (clases al FINAL ganan)
+// - 26 (agua) - más cedente
+// - 22 (área sin vegetación) - ambigua, cede
+// - 9, 15, 18 (antrópicas) - prioridad intermedia
+// - 12, 11, 6, 4 (nativas) - prioridad alta
+// - 3 (bosque) - máxima prioridad al final
+var classOrder = [26, 22, 9, 15, 18, 12, 11, 6, 4, 3];
+
+// Prioridad específica para corrección del primer año (solo nativas)
+var firstYearOrder = [12, 11, 6, 4, 3];
+
+// Clases nativas (para el check de protect anthropic)
+var nativeIds = [3, 4, 6, 11, 12];
+
+// Clases antrópicas protegidas de sobrescritura reciente
+var protectedAnthropicIds = [15, 18, 9];
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// Palette
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DEL INPUT
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Bandas del input:', classificationInput.bandNames());
+
+
+// ============================================================
+//  3. HELPERS
+// ============================================================
+var years = ee.List.sequence(startYear, endYear);
+
+var getBand = function(year) {
+  return ee.String('classification_').cat(ee.Number(year).format('%d'));
+};
+
+var bands = years.map(function(year) {
+  return getBand(year);
+});
+
+var sel = function(img, year) {
+  return img.select(getBand(year));
+};
+
+// Reconstruye multi-banda desde función año-por-año
+var make = function(yearList, fn) {
+  var imgs = yearList.map(function(year) {
+    return ee.Image(fn(ee.Number(year))).rename('classification').toInt16();
+  });
+  var names = yearList.map(function(year) {
+    return getBand(year);
+  });
+  return ee.ImageCollection.fromImages(imgs).toBands().rename(names);
+};
+
+var isNativeId = function(id) {
+  return nativeIds.indexOf(id) !== -1;
+};
+
+// Máscara: pixel actual es una clase antrópica protegida
+var isProtectedAnthropic = function(cur) {
+  var mask = cur.eq(protectedAnthropicIds[0]);
+  for (var i = 1; i < protectedAnthropicIds.length; i++) {
+    mask = mask.or(cur.eq(protectedAnthropicIds[i]));
+  }
+  return mask;
+};
+
+// ============================================================
+// Helpers para patrones de excepción W3 y Last Year
+// ============================================================
+// Máscara para un patrón específico de 3 años [a, b, c]
+// Retorna 1 donde la serie coincide exactamente.
+var matchesPattern3 = function(y1, y2, y3, patternStr) {
+  var parts = patternStr.split('-');
+  var a = parseInt(parts[0], 10);
+  var b = parseInt(parts[1], 10);
+  var c = parseInt(parts[2], 10);
+  return y1.eq(a).and(y2.eq(b)).and(y3.eq(c));
+};
+
+// Máscara: la serie (prev, cur, next) coincide con algún patrón de la lista
+var matchesAnySkipPattern3 = function(prev, cur, next, patternList) {
+  if (!patternList || patternList.length === 0) {
+    return prev.multiply(0);  // ninguna coincidencia
+  }
+  var mask = matchesPattern3(prev, cur, next, patternList[0]);
+  for (var i = 1; i < patternList.length; i++) {
+    mask = mask.or(matchesPattern3(prev, cur, next, patternList[i]));
+  }
+  return mask;
+};
+
+
+// ============================================================
+//  4. VENTANA TEMPORAL PARA UNA CLASE
+// ============================================================
+// Aplica C-X-C (winSize 3), C-X-X-C (4), o C-X-X-X-C (5) para
+// una sola clase target. Corrige la ventana intermedia al valor
+// de C. Con protección de conversiones antrópicas recientes
+// cuando C es una clase nativa.
+var applyWinClass = function(img, classId, winSize) {
+  var y0 = startYear + 1;
+  var y1 = midEnd - (winSize - 3);
+
+  // Años iniciales sin procesar (fuera de la ventana)
+  var first = make(ee.List.sequence(startYear, y0 - 1), function(year) {
+    return sel(img, year);
+  });
+
+  // Años del medio con corrección
+  var middle = make(ee.List.sequence(y0, y1), function(year) {
+    var cur = sel(img, year);
+
+    // Patrón C-...-C: extremos deben ser classId
+    var mask = sel(img, year.subtract(1)).eq(classId)
+      .and(sel(img, year.add(winSize - 2)).eq(classId));
+
+    // Todos los años intermedios deben ser distintos de classId
+    for (var k = 0; k <= winSize - 3; k++) {
+      mask = mask.and(sel(img, year.add(k)).neq(classId));
+    }
+
+    // Protección: si estamos corrigiendo hacia clase nativa
+    // y el año actual está en el rango protegido, no sobrescribir
+    // conversiones antrópicas confirmadas
+    if (isNativeId(classId)) {
+      var recent = ee.Image(ee.Algorithms.If(
+        year.gte(protectAnthropicFrom),
+        ee.Image(1),
+        ee.Image(0)
+      ));
+      mask = mask.and(recent.and(isProtectedAnthropic(cur)).not());
+    }
+
+    // Exclusión de patrones específicos W3 (input del equipo)
+    // Solo aplica a ventana 3 años. Bloquea la corrección donde la
+    // serie (prev, cur, next) coincide con algún patrón excluido.
+    if (winSize === 3) {
+      var prev = sel(img, year.subtract(1));
+      var next = sel(img, year.add(1));
+      var skipMask = matchesAnySkipPattern3(prev, cur, next, W3_SKIP_PATTERNS);
+      mask = mask.and(skipMask.not());
+    }
+
+    return cur.where(mask, classId);
+  });
+
+  // Años finales sin procesar
+  var last = make(ee.List.sequence(y1 + 1, endYear), function(year) {
+    return sel(img, year);
+  });
+
+  return first.addBands(middle).addBands(last).rename(bands);
+};
+
+// Aplica una ventana temporal para todas las clases en orden jerárquico
+var applyWin = function(img, winSize) {
+  var outImg = img;
+  classOrder.forEach(function(classId) {
+    outImg = applyWinClass(outImg, classId, winSize);
+  });
+  return outImg;
+};
+
+
+// ============================================================
+//  4b. W4 SELECTIVO (legacy PY style)
+// ============================================================
+// Aplica solo el patrón A-B-B-A donde:
+//   A = W4_STABLE_CLASS (default 3, bosque)
+//   B ∈ W4_INTRUDER_CLASSES (default [15, 18], pastura/agri)
+//
+// Corrige los dos años centrales a A.
+//
+// Implementación con pasadas odd/even para evitar que ventanas
+// solapadas se pisen entre sí. Cada pasada corrige AMBOS años del
+// patrón detectado en la misma iteración.
+//
+// Justificación del enfoque conservador: el equipo de Col1/2
+// detectó que W4 general generaba falsos positivos. En vez de
+// aplicar W4 a todas las clases, restringieron al único patrón
+// que sabían que era mejora clara: intrusión agro dentro de
+// bosque estable.
+var isIntruderMask = function(bandImg) {
+  var m = bandImg.eq(W4_INTRUDER_CLASSES[0]);
+  for (var i = 1; i < W4_INTRUDER_CLASSES.length; i++) {
+    m = m.or(bandImg.eq(W4_INTRUDER_CLASSES[i]));
+  }
+  return m;
+};
+
+var applyW4SelectivePass = function(img, yearList) {
+  // Para cada año t en yearList, corregir año t y t+1 si detecta
+  // el patrón A(t-1)-B(t)-B(t+1)-A(t+2)
+  var corrected = ee.ImageCollection(yearList.map(function(t) {
+    t = ee.Number(t);
+    var bn_t  = getBand(t);
+    var bn_t1 = getBand(t.add(1));
+
+    var A_prev = sel(img, t.subtract(1)).eq(W4_STABLE_CLASS);
+    var A_next = sel(img, t.add(2)).eq(W4_STABLE_CLASS);
+
+    var isB_t  = isIntruderMask(sel(img, t));
+    var isB_t1 = isIntruderMask(sel(img, t.add(1)));
+
+    var mask = A_prev.and(A_next).and(isB_t).and(isB_t1);
+
+    // Protection: como el W4 selective corrige HACIA una clase nativa
+    // (3 bosque), aplica la protección de conversiones antrópicas
+    // recientes para no borrar deforestaciones legítimas.
+    var recent = ee.Image(ee.Algorithms.If(
+      t.gte(protectAnthropicFrom),
+      ee.Image(1),
+      ee.Image(0)
+    ));
+    var protectionMask = recent.and(
+      isProtectedAnthropic(sel(img, t)).or(isProtectedAnthropic(sel(img, t.add(1))))
+    ).not();
+    mask = mask.and(protectionMask);
+
+    var corr_t  = sel(img, t         ).where(mask, W4_STABLE_CLASS).rename(bn_t);
+    var corr_t1 = sel(img, t.add(1)  ).where(mask, W4_STABLE_CLASS).rename(bn_t1);
+
+    return corr_t.addBands(corr_t1);
+  })).toBands();
+
+  // El toBands() genera nombres con prefijo numérico (0_classification_1986...)
+  // Reconstruir con nombres limpios preservando bordes intactos
+  var bandNamesOut = corrected.bandNames();
+  var cleanNames = bandNamesOut.map(function(n) {
+    return ee.String(n).split('_').slice(1).join('_');
+  });
+  var correctedRenamed = corrected.select(bandNamesOut, cleanNames);
+
+  // Recomponer: pisar en img las bandas corregidas
+  var finalImg = img;
+  cleanNames.getInfo().forEach(function(bn) {
+    finalImg = finalImg.addBands(correctedRenamed.select(bn), null, true);
+  });
+
+  return finalImg;
+};
+
+var applyW4Selective = function(img) {
+  // Años válidos para W4: t va de 1986 a 2022 (necesita t-1 y t+2)
+  // Odd: 1987, 1989, ..., 2023
+  // Even: 1986, 1988, ..., 2022
+  var yearsOdd  = ee.List.sequence(1987, 2023, 2).map(function(y){ return ee.Number(y).int(); });
+  var yearsEven = ee.List.sequence(1986, 2022, 2).map(function(y){ return ee.Number(y).int(); });
+
+  img = applyW4SelectivePass(img, yearsOdd);
+  img = applyW4SelectivePass(img, yearsEven);
+  return img;
+};
+
+
+// ============================================================
+//  5. CORRECCIÓN DEL TAIL (últimos 2 años inestables)
+// ============================================================
+// Detecta patrón A-A-X-X en los últimos años, donde X es clase
+// inestable (12 pastizal o 22 área sin vegetación) y A-A fue
+// estable antes. Propaga A a los últimos años.
+var applyEdgeTail = function(img) {
+  var y2022 = sel(img, 2022);
+  var y2023 = sel(img, 2023);
+  var y2024 = sel(img, 2024);
+  var y2025 = sel(img, 2025);
+
+  // X inestable: pastizal o área sin vegetación
+  var unstableTail = y2024.eq(y2025).and(y2024.eq(12).or(y2024.eq(22)));
+  // Estado estable antes (A-A) que difiere de X
+  var stableBefore = y2022.eq(y2023).and(y2023.neq(y2024));
+  var mask = stableBefore.and(unstableTail);
+
+  var before = make(ee.List.sequence(startYear, 2023), function(year) {
+    return sel(img, year);
+  });
+
+  var c2024 = y2024.where(mask, y2023).rename(getBand(2024));
+  var c2025 = y2025.where(mask, y2023).rename(getBand(2025));
+
+  return before.addBands(c2024).addBands(c2025).rename(bands);
+};
+
+
+// ============================================================
+//  6. CORRECCIÓN CONSERVADORA DEL ÚLTIMO AÑO
+// ============================================================
+// A-A-X en 2023-2024-2025 se corrige A-A-A por default, con dos
+// ajustes por decisión del equipo:
+//
+// 1. LAST_YEAR_SKIP_PATTERNS: patrones A-A-X específicos que NO se
+//    corrigen aunque X no sea antrópica protegida. Son transiciones
+//    ecológicamente plausibles (bosque a nativa cercana, degradación,
+//    etc.) que no deben forzarse.
+//
+// 2. LAST_YEAR_FORCE_PATTERNS: patrones A-A-X que SÍ se corrigen
+//    aunque X sea antrópica protegida (excepción a la salvaguarda
+//    general). Son transiciones ecológicamente imposibles (agua a
+//    plantación o pastura).
+var applyLastYear = function(img) {
+  var y2023 = sel(img, 2023);
+  var y2024 = sel(img, 2024);
+  var y2025 = sel(img, 2025);
+
+  // Base: A-A-X con X no antrópica protegida
+  var baseMask = y2023.eq(y2024)
+    .and(y2025.neq(y2024))
+    .and(isProtectedAnthropic(y2025).not());
+
+  // Excluir patrones del skip
+  var skipMask = matchesAnySkipPattern3(y2023, y2024, y2025, LAST_YEAR_SKIP_PATTERNS);
+  var mask = baseMask.and(skipMask.not());
+
+  // Agregar patrones del force (sobrescribe la salvaguarda de antrópicas)
+  var forceMask = matchesAnySkipPattern3(y2023, y2024, y2025, LAST_YEAR_FORCE_PATTERNS);
+  mask = mask.or(forceMask);
+
+  var c2025 = y2025.where(mask, y2024).rename(getBand(2025));
+
+  var before = make(ee.List.sequence(startYear, 2024), function(year) {
+    return sel(img, year);
+  });
+
+  return before.addBands(c2025).rename(bands);
+};
+
+
+// ============================================================
+//  7. ANCLA DE CONVERSIONES ANTRÓPICAS RECIENTES
+// ============================================================
+// Si en 2024 aparece una clase antrópica X (15, 18, 9) con soporte
+// histórico (2022 o 2023 también fueron X) pero 2025 falló al
+// clasificarse como X, forzar 2025 a X. Protege conversiones
+// consolidadas que el clasificador no captó en el último año.
+var applyRecentAnthropicAnchor = function(img) {
+  var y2022 = sel(img, 2022);
+  var y2023 = sel(img, 2023);
+  var y2024 = sel(img, 2024);
+  var y2025 = sel(img, 2025);
+
+  var c2025 = y2025;
+
+  // Para cada clase antrópica protegida, aplicar el ancla
+  protectedAnthropicIds.forEach(function(classId) {
+    var support = y2024.eq(classId)
+      .and(y2022.eq(classId).or(y2023.eq(classId)))
+      .and(y2025.neq(classId));
+    c2025 = c2025.where(support, classId);
+  });
+
+  c2025 = c2025.rename(getBand(2025));
+
+  var before = make(ee.List.sequence(startYear, 2024), function(year) {
+    return sel(img, year);
+  });
+
+  return before.addBands(c2025).rename(bands);
+};
+
+
+// ============================================================
+//  8. CORRECCIÓN DEL PRIMER AÑO
+// ============================================================
+// X-A-A en 1985-1986-1987 se corrige a A-A-A, solo para clases
+// nativas (para que arranques con vegetación estable si viene A-A).
+var applyFirstYear = function(img) {
+  var outImg = img;
+
+  firstYearOrder.forEach(function(classId) {
+    var y1985 = sel(outImg, 1985);
+    var y1986 = sel(outImg, 1986);
+    var y1987 = sel(outImg, 1987);
+
+    var mask = y1985.neq(classId).and(y1986.eq(classId)).and(y1987.eq(classId));
+    var c1985 = y1985.where(mask, classId).rename(getBand(1985));
+
+    var after = make(ee.List.sequence(1986, endYear), function(year) {
+      return sel(outImg, year);
+    });
+
+    outImg = c1985.addBands(after).rename(bands);
+  });
+
+  return outImg;
+};
+
+
+// ============================================================
+//  9. SWEEP FINAL DE PULSOS 1 AÑO (C-X-C)
+// ============================================================
+// Después de todas las ventanas más grandes, limpieza segura de
+// pulsos de 1 año que puedan haber sobrevivido.
+var applyPulseCleanupClass = function(img, classId) {
+  var first = sel(img, startYear);
+
+  var middle = make(ee.List.sequence(startYear + 1, endYear - 1), function(year) {
+    var prev = sel(img, year.subtract(1));
+    var cur  = sel(img, year);
+    var next = sel(img, year.add(1));
+
+    var mask = prev.eq(classId).and(next.eq(classId)).and(cur.neq(classId));
+
+    // Misma protección que en applyWinClass
+    if (isNativeId(classId)) {
+      var recent = ee.Image(ee.Algorithms.If(
+        year.gte(protectAnthropicFrom),
+        ee.Image(1),
+        ee.Image(0)
+      ));
+      mask = mask.and(recent.and(isProtectedAnthropic(cur)).not());
+    }
+
+    return cur.where(mask, classId);
+  });
+
+  var last = sel(img, endYear);
+  return first.addBands(middle).addBands(last).rename(bands);
+};
+
+var applyPulseCleanup = function(img) {
+  var outImg = img;
+  classOrder.forEach(function(classId) {
+    outImg = applyPulseCleanupClass(outImg, classId);
+  });
+  return outImg;
+};
+
+
+// ============================================================
+//  10. EXCEPCIONES ESPECÍFICAS PY (step3_7 legacy)
+// ============================================================
+// Patrones exactos que se aplican DESPUÉS de todo el cleanup.
+// Excluyen las reglas de plantación (9-3-9, 9-3-3-9) que van a
+// step3_10 silvicultura.
+var exceptions_k3 = [
+  {before: [3, 18, 3], after: [3, 3, 3]},   // agricultura intrusa en bosque
+  {before: [3, 15, 3], after: [3, 3, 3]}    // pastura intrusa en bosque
+];
+
+var exceptions_k4 = [
+  {before: [3, 18, 18, 3], after: [3, 3, 3, 3]}  // agricultura intrusa doble
+];
+
+var applyExceptionsK3 = function(img) {
+  var outImg = img;
+
+  for (var y = startYear + 1; y <= endYear - 1; y++) {
+    var yr = y;
+    var b1 = 'classification_' + (yr - 1);
+    var b2 = 'classification_' + yr;
+    var b3 = 'classification_' + (yr + 1);
+
+    var t1 = outImg.select(b1);
+    var t2 = outImg.select(b2);
+    var t3 = outImg.select(b3);
+
+    var newT2 = t2;
+
+    exceptions_k3.forEach(function(exc) {
+      var mask = t1.eq(exc.before[0])
+        .and(t2.eq(exc.before[1]))
+        .and(t3.eq(exc.before[2]));
+      newT2 = newT2.where(mask, exc.after[1]);
+    });
+
+    outImg = outImg.addBands(newT2.rename(b2), null, true);
+  }
+
+  return outImg;
+};
+
+var applyExceptionsK4 = function(img) {
+  var outImg = img;
+
+  for (var y = startYear + 1; y <= endYear - 2; y++) {
+    var yr = y;
+    var b1 = 'classification_' + (yr - 1);
+    var b2 = 'classification_' + yr;
+    var b3 = 'classification_' + (yr + 1);
+    var b4 = 'classification_' + (yr + 2);
+
+    var t1 = outImg.select(b1);
+    var t2 = outImg.select(b2);
+    var t3 = outImg.select(b3);
+    var t4 = outImg.select(b4);
+
+    var newT2 = t2;
+    var newT3 = t3;
+
+    exceptions_k4.forEach(function(exc) {
+      var mask = t1.eq(exc.before[0])
+        .and(t2.eq(exc.before[1]))
+        .and(t3.eq(exc.before[2]))
+        .and(t4.eq(exc.before[3]));
+      newT2 = newT2.where(mask, exc.after[1]);
+      newT3 = newT3.where(mask, exc.after[2]);
+    });
+
+    outImg = outImg
+      .addBands(newT2.rename(b2), null, true)
+      .addBands(newT3.rename(b3), null, true);
+  }
+
+  return outImg;
+};
+
+
+// ============================================================
+//  11. EJECUCIÓN DEL PIPELINE
+// ============================================================
+var outputClassification = classificationInput;
+
+// W5 (opcional, controlado por W5_ENABLE)
+if (W5_ENABLE) {
+  print('W5: aplicando general (todas las clases)');
+  outputClassification = applyWin(outputClassification, 5);
+} else {
+  print('W5: desactivado');
+}
+
+// W4 (modo configurable)
+if (W4_MODE === 'general') {
+  print('W4: aplicando general (todas las clases)');
+  outputClassification = applyWin(outputClassification, 4);
+} else if (W4_MODE === 'selective') {
+  print('W4: aplicando selectivo (solo ' + W4_STABLE_CLASS + '-' +
+        W4_INTRUDER_CLASSES.join('/') + '-' + W4_INTRUDER_CLASSES.join('/') +
+        '-' + W4_STABLE_CLASS + ')');
+  outputClassification = applyW4Selective(outputClassification);
+} else {
+  print('W4: desactivado');
+}
+
+// W3 siempre
+print('W3: aplicando general (todas las clases)');
+outputClassification = applyWin(outputClassification, 3);
+
+// Correcciones de bordes
+if (EDGE_TAIL_ENABLE) {
+  outputClassification = applyEdgeTail(outputClassification);
+}
+outputClassification = applyLastYear(outputClassification);
+outputClassification = applyRecentAnthropicAnchor(outputClassification);
+outputClassification = applyFirstYear(outputClassification);
+
+// Sweep final de pulsos 1 año
+outputClassification = applyPulseCleanup(outputClassification);
+
+// Excepciones específicas PY
+outputClassification = applyExceptionsK3(outputClassification);
+outputClassification = applyExceptionsK4(outputClassification);
+
+
+// ============================================================
+//  12. METADATA
+// ============================================================
+outputClassification = outputClassification
+  .rename(bands)
+  .toInt8()
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Temporal general filter (kernels 5/4/3 con class order + excepciones PY)')
+  .set('step', '3_6_temporal')
+  .set('input_asset', input_name)
+  .set('mid_end', midEnd)
+  .set('protect_anthropic_from', protectAnthropicFrom)
+  .set('class_order', classOrder.join(','))
+  .set('protected_anthropic_ids', protectedAnthropicIds.join(','))
+  .set('w5_enable', W5_ENABLE ? 'true' : 'false')
+  .set('w4_mode', W4_MODE)
+  .set('w4_stable_class', W4_STABLE_CLASS)
+  .set('w4_intruder_classes', W4_INTRUDER_CLASSES.join(','))
+  .set('edge_tail_enable', EDGE_TAIL_ENABLE ? 'true' : 'false')
+  .set('w3_skip_patterns', W3_SKIP_PATTERNS.join(';'))
+  .set('last_year_skip_patterns', LAST_YEAR_SKIP_PATTERNS.join(';'))
+  .set('last_year_force_patterns', LAST_YEAR_FORCE_PATTERNS.join(';'));
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', outputClassification.bandNames());
+
+
+// ============================================================
+//  13. VISUALIZACIÓN
+// ============================================================
+Map.addLayer(classificationInput, vis, 'Input step3_5 (año 2020)', false);
+Map.addLayer(outputClassification, vis, 'Output step3_6 (año 2020)', true);
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  14. DIAGNÓSTICO CUANTITATIVO (opcional, deshabilitado por default)
+// ============================================================
+// Este filtro es MUY pesado (múltiples pasadas por 10 clases +
+// cleanup + excepciones). El diagnóstico interactivo casi seguro
+// timeoutea. Se recomienda hacerlo post-export contra el asset.
+var DIAG_ENABLE = false;
+var DIAG_SCALE  = 500;
+var DIAG_TILE   = 16;
+
+if (DIAG_ENABLE) {
+  var Y_DIAG = 2020;
+  var band_diag = 'classification_' + Y_DIAG;
+  var input_year_diag  = classificationInput.select(band_diag);
+  var output_year_diag = outputClassification.select(band_diag);
+  var changed = input_year_diag.neq(output_year_diag);
+
+  var haChanged = ee.Image.pixelArea().divide(10000).updateMask(changed)
+    .reduceRegion({
+      reducer:    ee.Reducer.sum(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+
+  print('==== DIAGNÓSTICO step3_6 (año ' + Y_DIAG + ', escala ' + DIAG_SCALE + 'm) ====');
+  print('Hectáreas modificadas:', haChanged);
+}
+
+
+// ============================================================
+//  15. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

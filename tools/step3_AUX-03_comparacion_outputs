@@ -1,0 +1,222 @@
+// ============================================================
+//  AUX - COMPARE FILTER OUTPUTS
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Herramienta genérica para comparar múltiples versiones de
+//  outputs de filtros del pipeline. Útil para:
+//    - Comparar corridas del mismo filtro con distintos parámetros
+//      (ej: step3_6 con W4_MODE='selective' vs 'general' vs 'off')
+//    - Comparar outputs de filtros consecutivos para ver el
+//      impacto incremental (ej: step3_5 vs step3_6)
+//    - QA visual antes de decidir qué versión llevar a producción
+//
+//  Funcionalidad:
+//    1. Carga N assets con etiquetas configurables
+//    2. Visualiza cada asset como capa separada del año pivote
+//    3. Genera mapas de diferencia por cada par (píxeles que
+//       difieren, coloreados)
+//    4. Diagnóstico cuantitativo opcional:
+//       - Hectáreas modificadas por par
+//       - Matriz de confusión (destino de clases cambiadas)
+//
+//  Uso:
+//    1. Editar sección CONFIG con paths y etiquetas de los assets
+//    2. Editar YEAR_PIVOT según el año a analizar
+//    3. Correr el script — capas aparecen en Map
+//    4. Para stats numéricas, cambiar DIAG_ENABLE a true
+//       (advertencia: puede timeoutear con >2 assets)
+//
+//  NOTA: es una herramienta de análisis ad-hoc, no forma parte
+//  del pipeline productivo. NO exporta assets — solo visualiza y
+//  eventualmente imprime stats.
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIG - EDITAR PARA CADA COMPARACIÓN
+// ============================================================
+// Lista de assets a comparar. Agregar/quitar objetos según necesidad.
+// El primer asset es la "referencia" para los mapas de diferencia
+// (los otros se comparan contra él).
+var ASSETS = [
+  {
+    name:  'A_conservative',
+    label: 'W5=on, W4=selective (default conservador)',
+    path:  'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft/Paraguay_Col3_step3_6_temporal_v9_A_conservative'
+  },
+  {
+    name:  'B_aggressive',
+    label: 'W5=on, W4=general (Cerrado 13 completo)',
+    path:  'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft/Paraguay_Col3_step3_6_temporal_v9_B_aggressive'
+  },
+  {
+    name:  'C_baseline',
+    label: 'W5=off, W4=off (solo W3 base)',
+    path:  'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft/Paraguay_Col3_step3_6_temporal_v9_C_baseline'
+  }
+];
+
+// Año pivote para todas las comparaciones
+var YEAR_PIVOT = 2020;
+
+// Flag para stats numéricas (más pesado, puede timeoutear)
+var DIAG_ENABLE = false;
+var DIAG_SCALE  = 500;
+var DIAG_TILE   = 16;
+
+
+// ============================================================
+//  2. IMPORTS
+// ============================================================
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_' + YEAR_PIVOT
+};
+
+
+// ============================================================
+//  3. CARGA DE ASSETS
+// ============================================================
+var loaded = ASSETS.map(function(a) {
+  var img;
+  try {
+    img = ee.Image(a.path);
+  } catch (e) {
+    print('ERROR cargando: ' + a.name + ' (' + a.path + ')');
+    return null;
+  }
+  return {
+    name:  a.name,
+    label: a.label,
+    path:  a.path,
+    image: img,
+    year:  img.select('classification_' + YEAR_PIVOT)
+  };
+}).filter(function(x) { return x !== null; });
+
+print('==== ASSETS CARGADOS ====');
+loaded.forEach(function(a) {
+  print('- ' + a.name + ': ' + a.label);
+});
+print('Año pivote:', YEAR_PIVOT);
+
+
+// ============================================================
+//  4. VISUALIZACIÓN LADO A LADO
+// ============================================================
+// Cada asset como capa separada — se pueden alternar en el mapa.
+loaded.forEach(function(a) {
+  Map.addLayer(a.image, vis, a.name + ' (año ' + YEAR_PIVOT + ')', false);
+});
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  5. MAPAS DE DIFERENCIA POR PAR
+// ============================================================
+// Compara cada par (i, j) donde i < j, y muestra los píxeles que
+// difieren en el año pivote. La primera capa activa por default
+// es la comparación del primer par (típicamente A vs B).
+var diffPairs = [];
+
+for (var i = 0; i < loaded.length; i++) {
+  for (var j = i + 1; j < loaded.length; j++) {
+    var a = loaded[i];
+    var b = loaded[j];
+    var diff = a.year.neq(b.year);
+
+    var layerName = 'Diff: ' + a.name + ' vs ' + b.name;
+    var isFirst = (diffPairs.length === 0);
+
+    // Colorar diff en magenta para que resalte
+    Map.addLayer(diff.selfMask(),
+      {palette: ['ff00ff']},
+      layerName + ' (año ' + YEAR_PIVOT + ')',
+      isFirst);
+
+    diffPairs.push({name: layerName, i: i, j: j, diff: diff});
+  }
+}
+
+print('==== PARES COMPARADOS ====');
+diffPairs.forEach(function(p) {
+  print('- ' + p.name);
+});
+
+
+// ============================================================
+//  6. DIAGNÓSTICO CUANTITATIVO (opcional)
+// ============================================================
+// Para cada par, calcula:
+//   - Hectáreas modificadas
+//   - Histograma de clases que CAMBIARON (en el asset i)
+//   - Histograma de clases DESTINO (en el asset j)
+// El histograma permite ver "qué clases fueron cambiadas y a qué"
+// entre las dos versiones.
+if (DIAG_ENABLE) {
+  print('==== DIAGNÓSTICO CUANTITATIVO ====');
+  print('Nota: valores aproximados por escala reducida (' + DIAG_SCALE + 'm).');
+  print('Para stats exactas usar script separado sobre asset materializado.');
+
+  diffPairs.forEach(function(p) {
+    var a = loaded[p.i];
+    var b = loaded[p.j];
+
+    print('---- ' + p.name + ' ----');
+
+    // Hectáreas modificadas
+    var haChanged = ee.Image.pixelArea().divide(10000).updateMask(p.diff)
+      .reduceRegion({
+        reducer:    ee.Reducer.sum(),
+        geometry:   region_col3.geometry(),
+        scale:      DIAG_SCALE,
+        maxPixels:  1e13,
+        tileScale:  DIAG_TILE,
+        bestEffort: true
+      });
+    print('Hectáreas modificadas:', haChanged);
+
+    // Origen: qué clases eran en asset A
+    var fromClasses = a.year.updateMask(p.diff);
+    var histFrom = fromClasses.reduceRegion({
+      reducer:    ee.Reducer.frequencyHistogram(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+    print('Clases origen (en ' + a.name + '):', histFrom);
+
+    // Destino: qué clases son en asset B
+    var toClasses = b.year.updateMask(p.diff);
+    var histTo = toClasses.reduceRegion({
+      reducer:    ee.Reducer.frequencyHistogram(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+    print('Clases destino (en ' + b.name + '):', histTo);
+  });
+}
+
+
+// ============================================================
+//  7. NOTAS DE USO
+// ============================================================
+print('');
+print('==== INSTRUCCIONES DE USO ====');
+print('1. Alternar en el mapa entre capas para inspección visual');
+print('2. Capa "Diff" muestra píxeles distintos en magenta');
+print('3. Para stats: activar DIAG_ENABLE al inicio del script');
+print('4. Para otro año: cambiar YEAR_PIVOT al inicio');
+print('5. Para otros assets: editar array ASSETS al inicio');

@@ -1,0 +1,297 @@
+// ============================================================
+//  STEP 3_10 SEGUNDO PASO - SILVICULTURE INFONA GROUND TRUTH
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//
+//  PROPÓSITO Y PRINCIPIOS ECOLÓGICOS:
+//  -----------------------------------
+//  1. Irreversibilidad Leñosa Post-Plantación:
+//     - Dentro de INFONA, una plantación consolidada (>= 3 años de 9)
+//       NO puede convertirse biológicamente en leñosa nativa {3, 4, 6}.
+//       Cualquier aparición leñosa posterior se mantiene como 9 hasta
+//       que ocurra un evento real de cosecha/apertura (12, 15, 18, 22).
+//  2. Regla 1 Naturalizada (GT 2024):
+//     - Corrige la confusión leñosa nativa {3, 4, 6} en 2024 sin generar
+//       picos aislados de un solo año si el lote ya fue cosechado en 2025.
+//  3. Continuidad 2025:
+//     - Prohíbe transiciones biológicamente imposibles (9 -> nativo o agua).
+//  4. Retro-propagación Dinámica con Salvaguarda e Historia Antrópica:
+//     - Si el cierre de serie está consolidado y el lote demostró origen
+//       antrópico (pastura/agricultura), retrocede hasta el año 2000 absorbiendo
+//       el dosel forestal maduro confundido con bosque nativo, deteniéndose
+//       exactamente al tocar el suelo o la pastura inicial.
+//
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var rasterdir  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER';
+
+var input_name         = 'Paraguay_Col3_step3_10_silviculture_v' + versao_out;
+var infona_raster_name = 'plantaciones_infona_2024';
+var output_name        = 'Paraguay_Col3_step3_10_silviculture2_final_v' + versao_out;
+
+var startYear = 1985;
+var endYear   = 2025;
+
+var PLANTATION_CLASS = 9;
+
+// Parámetros temporales
+var INFONA_GT_YEAR     = 2024;
+var MAX_BACK_YEAR      = 2000;
+var ANTHROPIC_MAX_YEAR = 2015;
+
+var PREWINDOW_START    = 2015;
+var PREWINDOW_END      = 2019;
+
+// Clases evaluadas
+var WOODY_NATIVES              = [3, 4, 6];
+var FORWARD_IMPOSSIBLE_CLASSES = [3, 4, 6, 26];
+var ANTHROPIC_CLASSES          = [15, 18];
+
+
+// ============================================================
+//  2. MÓDULOS Y REGIONES
+// ============================================================
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+
+// ============================================================
+//  3. CARGA DE INPUTS
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+var infona_mask_raw     = ee.Image(rasterdir + '/' + infona_raster_name);
+
+// Máscara binaria segura: 1 dentro, 0 fuera
+var isInsideInfona = infona_mask_raw.unmask(0).gt(0);
+
+print('==== CONFIGURACIÓN REFUERZO INFONA ====');
+print('Input asset:', dircol_ft + '/' + input_name);
+print('Output asset:', dircol_ft + '/' + output_name);
+print('Rango de evaluación:', startYear, '-', endYear);
+
+
+// ============================================================
+//  4. HELPERS Y BANDS ARRAY
+// ============================================================
+var getBandName = function(year) { return 'classification_' + year; };
+
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return getBandName(y); });
+
+var bandsArray = years.map(function(y) {
+  return classificationInput.select(getBandName(y));
+});
+
+var getBand = function(year) { return bandsArray[year - startYear]; };
+var setBand = function(year, img) { bandsArray[year - startYear] = img; };
+
+var maskInClasses = function(bandImg, classList) {
+  var mask = ee.Image(0);
+  classList.forEach(function(c) {
+    mask = mask.or(bandImg.eq(c));
+  });
+  return mask;
+};
+
+
+// ============================================================
+//  5. EVALUACIÓN DE HISTORIA Y SALVAGUARDAS
+// ============================================================
+// Salvaguarda leñosa estándar para píxeles sin historia antrópica
+var wasWoodyPreVentana = ee.Image(0);
+for (var yPre = PREWINDOW_START; yPre <= PREWINDOW_END; yPre++) {
+  wasWoodyPreVentana = wasWoodyPreVentana.or(
+    maskInClasses(getBand(yPre), WOODY_NATIVES)
+  );
+}
+wasWoodyPreVentana = wasWoodyPreVentana.rename('was_woody_prewindow');
+
+// Detección de historia antrópica: al menos 2 años seguidos de pastura o agricultura
+var hadPastAnthropic = ee.Image(0);
+for (var yAnt = startYear; yAnt < ANTHROPIC_MAX_YEAR; yAnt++) {
+  var isAnthropic2Years = maskInClasses(getBand(yAnt), ANTHROPIC_CLASSES)
+    .and(maskInClasses(getBand(yAnt + 1), ANTHROPIC_CLASSES));
+  hadPastAnthropic = hadPastAnthropic.or(isAnthropic2Years);
+}
+hadPastAnthropic = hadPastAnthropic.rename('had_past_anthropic');
+
+
+// ============================================================
+//  6. REGLAS DE REFUERZO Y CONSOLIDACIÓN
+// ============================================================
+
+// ------------------------------------------------------------
+// REGLA 0: Irreversibilidad 9 -> Leñosa Nativa {3, 4, 6}
+// Resuelve casos: 9 9 9 9 3 3 3 12 -> 9 9 9 9 9 9 9 12
+// ------------------------------------------------------------
+var applyIrreversibleWoodyRule = function() {
+  for (var y = startYear + 3; y <= endYear; y++) {
+    var prev3YearsWere9 = getBand(y - 1).eq(PLANTATION_CLASS)
+      .and(getBand(y - 2).eq(PLANTATION_CLASS))
+      .and(getBand(y - 3).eq(PLANTATION_CLASS));
+
+    var currentIsWoody = maskInClasses(getBand(y), WOODY_NATIVES);
+
+    var mask = isInsideInfona
+      .and(prev3YearsWere9)
+      .and(currentIsWoody);
+
+    setBand(y, getBand(y).where(mask, PLANTATION_CLASS));
+  }
+};
+
+// ------------------------------------------------------------
+// REGLA 1: Ground Truth 2024 Naturalizado
+// Solo corrige confusión leñosa nativa y evita picos de 1 año si 2025 es cosecha
+// ------------------------------------------------------------
+var applyRule1Naturalizada = function() {
+  var band2023 = getBand(2023);
+  var band2024 = getBand(INFONA_GT_YEAR);
+  var band2025 = getBand(endYear);
+
+  var isWoody2024 = maskInClasses(band2024, WOODY_NATIVES);
+
+  var causesSingleYearSpike = band2023.neq(PLANTATION_CLASS)
+    .and(band2025.neq(PLANTATION_CLASS));
+
+  var mask = isInsideInfona
+    .and(isWoody2024)
+    .and(causesSingleYearSpike.not());
+
+  setBand(INFONA_GT_YEAR, band2024.where(mask, PLANTATION_CLASS));
+};
+
+// ------------------------------------------------------------
+// REGLA 2: Continuidad Biológica 2025
+// ------------------------------------------------------------
+var applyRule2 = function() {
+  var band2024 = getBand(INFONA_GT_YEAR);
+  var band2025 = getBand(endYear);
+
+  var isImpossible = maskInClasses(band2025, FORWARD_IMPOSSIBLE_CLASSES);
+
+  var mask = isInsideInfona
+    .and(band2024.eq(PLANTATION_CLASS))
+    .and(isImpossible);
+
+  setBand(endYear, band2025.where(mask, PLANTATION_CLASS));
+};
+
+// ------------------------------------------------------------
+// REGLA 3: Retro-propagación Dinámica (2023 -> 2000)
+// ------------------------------------------------------------
+var applyRule3 = function() {
+  var isConsolidatedEnd = getBand(2024).eq(PLANTATION_CLASS)
+    .and(getBand(2025).eq(PLANTATION_CLASS))
+    .and(isInsideInfona);
+
+  for (var y = 2023; y >= MAX_BACK_YEAR; y--) {
+    var bandCurrent = getBand(y);
+    var bandNext    = getBand(y + 1);
+
+    var isWoody = maskInClasses(bandCurrent, WOODY_NATIVES);
+    var nextIsPlantation = bandNext.eq(PLANTATION_CLASS);
+
+    var isSafeYear = (y >= 2020)
+      ? wasWoodyPreVentana.not().or(hadPastAnthropic)
+      : hadPastAnthropic;
+
+    var mask = isConsolidatedEnd
+      .and(nextIsPlantation)
+      .and(isWoody)
+      .and(isSafeYear);
+
+    setBand(y, bandCurrent.where(mask, PLANTATION_CLASS));
+  }
+};
+
+
+// ============================================================
+//  7. EJECUCIÓN DEL FLUJO
+// ============================================================
+print('Aplicando Regla 0 (Irreversibilidad 9 -> Leñosa Nativa)...');
+applyIrreversibleWoodyRule();
+
+print('Aplicando Regla 1 (GT 2024 Naturalizado)...');
+applyRule1Naturalizada();
+
+print('Aplicando Regla 2 (Continuidad 2025)...');
+applyRule2();
+
+print('Aplicando Regla 3 (Retro-propagación dinámica hacia ' + MAX_BACK_YEAR + ')...');
+applyRule3();
+
+
+// ============================================================
+//  8. RECOMBINACIÓN FINAL Y METADATA
+// ============================================================
+var namedBands = years.map(function(y) {
+  return getBand(y).toInt8().rename('classification_' + y);
+});
+
+var outputClassification = ee.Image.cat(namedBands);
+
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Silviculture 2do paso: refuerzo INFONA con irreversibilidad lenosa y retro-propagacion historica.')
+  .set('step', '3_10_silviculture2_final')
+  .set('input_asset', input_name)
+  .set('infona_raster', rasterdir + '/' + infona_raster_name)
+  .set('max_back_year', MAX_BACK_YEAR);
+
+print('==== ASSET FINAL CONFIGURADO ====');
+print('Asset destino:', dircol_ft + '/' + output_name);
+
+
+// ============================================================
+//  9. VISUALIZACIÓN DINÁMICA
+// ============================================================
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+
+var Y_VIS = 2024;
+var band_vis = 'classification_' + Y_VIS;
+
+var visBase = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9')
+};
+
+var visMultiband = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: band_vis
+};
+
+Map.addLayer(classificationInput, visMultiband, 'Input (' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, visMultiband, 'Output silviculture2 (' + Y_VIS + ')', false);
+
+var changed = classificationInput.select(band_vis).neq(outputClassification.select(band_vis));
+Map.addLayer(changed.selfMask(), {palette: ['ff00ff']}, 'CAMBIOS en ' + Y_VIS + ' (magenta)', false);
+
+Map.addLayer(hadPastAnthropic.selfMask(), {palette: ['ffaa00']}, 'Pasado Antrópico Detectado', false);
+Map.addLayer(wasWoodyPreVentana.selfMask(), {palette: ['0088ff']}, 'Salvaguarda Leñosa 2015-2019', false);
+Map.addLayer(isInsideInfona.selfMask(), {palette: ['00ff00']}, 'Límite INFONA', false);
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  10. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

@@ -1,0 +1,583 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification/RF_reg_10_v3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_8 - TRAJECTORIES FILTER (clase 12 + intrusión antrópica)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Corrige "patrones de trayectoria" en dos bloques:
+//
+//  BLOQUE 1: Clase 12 (pastizal) intrusa en destinos 15/18
+//    Reglas A, B, C con excepción HAND anegado (Regla PY 2).
+//
+//  BLOQUE 2: Intrusión entre clases antrópicas (Regla D)
+//    Pares específicos con bloques de 1-2 años:
+//      - 15-18-15 y 15-18-18-15
+//      - 18-15-18 y 18-15-15-18
+//      - 18-9-18  y 18-9-9-18
+//    Respeta la excepción HAND anegado.
+//
+//  Concepto de "patrón de trayectoria":
+//    La trayectoria temporal de un pixel es la secuencia de
+//    clases que tuvo año por año en la serie 1985-2025.
+//    Un "patrón de trayectoria" es una secuencia específica
+//    dentro de esa trayectoria que el filtro busca para corregir.
+//
+//  Patrones que corrige (ejemplos):
+//    15-15-15-15-12-15-15-15   → 15-15-15-15-15-15-15-15
+//      un año de 12 en medio de pastura consolidada
+//
+//    18-18-18-18-12-12-18-18   → 18-18-18-18-18-18-18-18
+//      dos años de 12 en medio de agricultura consolidada
+//
+//    3-3-3-12-15-15-15-15      → 3-3-3-15-15-15-15-15
+//      12 efímero durante conversión nativa → antrópica
+//
+//    15-15-18-18-15-15         → 15-15-15-15-15-15
+//      dos años de agri intrusa en pastura (Regla D)
+//
+//    18-18-9-9-18-18           → 18-18-18-18-18-18
+//      dos años de plantación intrusa en agri (Regla D)
+//
+//  Decisiones tomadas por el equipo:
+//    - Regla C1 (2-year tail: Destino-Destino-12-12) fue eliminada.
+//      Dos años de 12 al final pueden ser cambio real (abandono,
+//      degradación), no error del RF.
+//    - Regla D solo cubre los 3 pares específicos mencionados,
+//      no todas las combinaciones posibles entre antrópicas.
+//
+//  El filtro NO actúa si:
+//    - El pixel está en zona anegada (hand_class = 0)
+//      Regla PY 2: en Chaco húmedo el patrón 11-12-11 puede ser
+//      un ciclo hidrológico legítimo (año seco → 12, año húmedo → 11).
+//    - El bloque de 12 es largo (>2 años) — probablemente no es ruido.
+//    - No hay clase destino consolidada antes/después.
+//
+//  Input:      Paraguay_Col3_step3_7_frequency_v11
+//  Auxiliar:   classes_hand_v9 (para excepción de zonas anegadas)
+//  Output:     Paraguay_Col3_step3_8_trajectories_v11
+//
+//  Base: Cerrado 11 adaptado con leyenda PY, Regla PY 2 y Regla D.
+//
+//  Adaptaciones vs Cerrado 11:
+//    - Se aplica 2× con destinos 15 (pastura) y 18 (agricultura),
+//      donde Cerrado usa destino único 21 (Mosaic).
+//    - nativeClasses = [3, 4, 6, 11] (sin 12 que se corrige, sin
+//      50 restinga que no existe en PY).
+//    - Excepción HAND anegado aplicada a TODAS las reglas.
+//    - Regla C reducida a solo 1-year tail (input equipo).
+//    - Regla D (intrusión antrópica) agregada como bloque nuevo.
+//    - Regla D+E de Cerrado (correcciones de clase 25 dentro de
+//      nativas) NO se incluye: la clase 22 en PY es ambigua.
+//    - Rango temporal 1985-2025.
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var handdir = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER';
+var input_name   = 'Paraguay_Col3_step3_7_frequency_v' + versao_out;
+var handAuxName  = 'col_3_classes_hand_v9';
+var output_name  = 'Paraguay_Col3_step3_8_trajectories_v' + versao_out;
+
+// Rango temporal
+var startYear = 1985;
+var endYear   = 2025;
+
+// Clase a corregir
+var GRASSLAND_CLASS = 12;
+
+// Clases destino: se aplica 2× (una por destino)
+var DESTINATION_CLASSES = [15, 18];   // pastura, agricultura
+
+// Clases nativas de contexto (excluye 12 que se corrige)
+var NATIVE_CLASSES = [3, 4, 6, 11];
+
+// Valor de hand_class donde NO se aplica el filtro (zona anegada)
+// El nombre de la variable conserva el término técnico del asset
+// auxiliar (waterlogged en la fuente), pero conceptualmente es
+// "anegado / propenso a saturación hídrica" en el terreno PY.
+var HAND_WATERLOGGED = 0;
+
+// ============================================================
+// REGLA D: PATRONES DE INTRUSIÓN ANTRÓPICA (input del equipo)
+// ============================================================
+// Trayectorias específicas donde una antrópica intrusa aparece
+// entre bloques de otra antrópica. Se corrigen 1 y 2 años de
+// intrusión.
+//
+// Solo estos pares específicos, no todas las combinaciones:
+//   - 15-18-15 y 15-18-18-15 (agri intrusa en pastura)
+//   - 18-15-18 y 18-15-15-18 (pastura intrusa en agri)
+//   - 18-9-18  y 18-9-9-18  (plantación intrusa en agri)
+//
+// Justificación: son combinaciones donde el clasificador RF
+// puede confundir las antrópicas puntualmente (variaciones
+// fenológicas, quemas, rotaciones cortas) y el patrón evidencia
+// que la clase mayoritaria es la real.
+//
+// Respeta la excepción HAND anegado (Regla PY 2).
+var ANTHROPIC_INTRUSION_PAIRS = [
+  {host: 15, intruder: 18},  // 15-18-15 y 15-18-18-15
+  {host: 18, intruder: 15},  // 18-15-18 y 18-15-15-18
+  {host: 18, intruder: 9}    // 18-9-18  y 18-9-9-18
+];
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// Palette
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DE INPUTS
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+var handClasses = ee.Image(handdir + '/' + handAuxName).select('hand_class');
+
+print('==== INPUTS ====');
+print('Classification:', dircol_ft + '/' + input_name);
+print('HAND auxiliar:', dircol_ft + '/' + handAuxName);
+
+// Máscara de exclusión: pixeles anegados NO se corrigen (Regla PY 2)
+var nonWaterloggedMask = handClasses.neq(HAND_WATERLOGGED);
+
+
+// ============================================================
+//  3. HELPERS
+// ============================================================
+var makeYearList = function(startYear, endYear) {
+  var years = [];
+  for (var year = startYear; year <= endYear; year++) { years.push(year); }
+  return years;
+};
+
+var getBandName = function(year) { return 'classification_' + year; };
+
+var getClassMask = function(image, classList) {
+  return image.remap(classList, ee.List.repeat(1, classList.length), 0).eq(1);
+};
+
+var selectYear = function(image, year) {
+  return image.select(getBandName(year));
+};
+
+var buildAnnualStack = function(yearList, functionByYear) {
+  var images = yearList.map(function(year) {
+    return ee.Image(functionByYear(year)).rename(getBandName(year)).byte();
+  });
+  return ee.ImageCollection.fromImages(images).toBands().rename(bandNames);
+};
+
+var years = makeYearList(startYear, endYear);
+var bandNames = years.map(function(year) { return getBandName(year); });
+var classification = classificationInput.select(bandNames);
+
+
+// ============================================================
+//  4. REGLA A: TRAYECTORIA DE 1 AÑO
+// ============================================================
+//  Corrige patrones de 1 año de clase 12 en tres contextos:
+//    - Nativa → 12 → Destino  (artefacto de conversión reciente)
+//    - Destino → 12 → Nativa  (artefacto de regeneración)
+//    - Destino → 12 → Destino (inestabilidad dentro de uso consolidado)
+//
+//  Reemplaza el 12 por el valor del año siguiente.
+// ============================================================
+var applyOneYearRule = function(image, destinationClass) {
+  return buildAnnualStack(years, function(year) {
+    var current = selectYear(image, year);
+
+    // Años de borde no tienen contexto completo
+    if (year === startYear || year === endYear) {
+      return current;
+    }
+
+    var previous = selectYear(image, year - 1);
+    var next     = selectYear(image, year + 1);
+
+    // Contexto 1: Nativa → 12 → Destino
+    var nativeToDest = getClassMask(previous, NATIVE_CLASSES)
+      .and(current.eq(GRASSLAND_CLASS))
+      .and(next.eq(destinationClass));
+
+    // Contexto 2: Destino → 12 → Nativa
+    var destToNative = previous.eq(destinationClass)
+      .and(current.eq(GRASSLAND_CLASS))
+      .and(getClassMask(next, NATIVE_CLASSES));
+
+    // Contexto 3: Destino → 12 → Destino
+    var destToDest = previous.eq(destinationClass)
+      .and(current.eq(GRASSLAND_CLASS))
+      .and(next.eq(destinationClass));
+
+    // Combinar y aplicar excepción de zona anegada
+    var correctionMask = nativeToDest
+      .or(destToNative)
+      .or(destToDest)
+      .and(nonWaterloggedMask);
+
+    return current.where(correctionMask, next);
+  });
+};
+
+
+// ============================================================
+//  5. REGLA B: BLOQUES CORTOS DE 12 ANTES DE DESTINO CONSOLIDADO
+// ============================================================
+//  Corrige bloques de 1 o 2 años de clase 12 precedidos por
+//  clase nativa (bosque o leñosa abierta) y seguidos por destino
+//  consolidado (≥2 años del destino).
+//
+//  Patrón 1 (1 año):   Nativa → 12 → Destino → Destino
+//  Patrón 2 (2 años, primer año):   Nativa → 12 → 12 → Destino → Destino
+//  Patrón 3 (2 años, segundo año):  Nativa → 12 → 12 → Destino → Destino
+//
+//  Reemplaza el/los 12 por el destino.
+// ============================================================
+var applyShortBlockRule = function(image, destinationClass) {
+  // Contexto: solo bosque y leñosa abierta como precedente
+  var contextClasses = [3, 4];
+
+  return buildAnnualStack(years, function(year) {
+    var current = selectYear(image, year);
+    var corrected = current;
+
+    // Patrón 1: bloque de 1 año
+    if (year >= startYear + 1 && year <= endYear - 2) {
+      var prev1  = selectYear(image, year - 1);
+      var next1a = selectYear(image, year + 1);
+      var next1b = selectYear(image, year + 2);
+
+      var oneYear = current.eq(GRASSLAND_CLASS)
+        .and(getClassMask(prev1, contextClasses))
+        .and(next1a.eq(destinationClass))
+        .and(next1b.eq(destinationClass))
+        .and(nonWaterloggedMask);
+
+      corrected = corrected.where(oneYear, destinationClass);
+    }
+
+    // Patrón 2: primer año de bloque de 2 años
+    if (year >= startYear + 1 && year <= endYear - 3) {
+      var prev2  = selectYear(image, year - 1);
+      var next2a = selectYear(image, year + 1);
+      var next2b = selectYear(image, year + 2);
+      var next2c = selectYear(image, year + 3);
+
+      var firstYearBlock = current.eq(GRASSLAND_CLASS)
+        .and(getClassMask(prev2, contextClasses))
+        .and(next2a.eq(GRASSLAND_CLASS))
+        .and(next2b.eq(destinationClass))
+        .and(next2c.eq(destinationClass))
+        .and(nonWaterloggedMask);
+
+      corrected = corrected.where(firstYearBlock, destinationClass);
+    }
+
+    // Patrón 3: segundo año de bloque de 2 años
+    if (year >= startYear + 2 && year <= endYear - 2) {
+      var prev3a = selectYear(image, year - 2);
+      var prev3b = selectYear(image, year - 1);
+      var next3a = selectYear(image, year + 1);
+      var next3b = selectYear(image, year + 2);
+
+      var secondYearBlock = current.eq(GRASSLAND_CLASS)
+        .and(prev3b.eq(GRASSLAND_CLASS))
+        .and(getClassMask(prev3a, contextClasses))
+        .and(next3a.eq(destinationClass))
+        .and(next3b.eq(destinationClass))
+        .and(nonWaterloggedMask);
+
+      corrected = corrected.where(secondYearBlock, destinationClass);
+    }
+
+    return corrected;
+  });
+};
+
+
+// ============================================================
+//  6. REGLA C: INESTABILIDAD AL FINAL DE LA SERIE (1-year tail)
+// ============================================================
+//  Corrige el patrón donde clase 12 aparece SOLO en el último
+//  año de la serie precedido por destino consolidado de 3 años.
+//
+//  Patrón: Destino → Destino → Destino → 12  (último año 2025)
+//
+//  Reemplaza el 12 por el destino.
+//
+//  NOTA: el patrón "2-year tail" (Destino → Destino → 12 → 12)
+//  fue eliminado por decisión del equipo. Dos años de 12 al
+//  final pueden ser un cambio real (abandono, degradación) que
+//  no debe asumirse como error del RF.
+// ============================================================
+var applyEndSeriesRule = function(image, destinationClass) {
+  var yearA = endYear - 3;   // 2022
+  var yearB = endYear - 2;   // 2023
+  var yearC = endYear - 1;   // 2024
+  var yearD = endYear;       // 2025
+
+  var imageA = selectYear(image, yearA);
+  var imageB = selectYear(image, yearB);
+  var imageC = selectYear(image, yearC);
+  var imageD = selectYear(image, yearD);
+
+  // Patrón único: 1-year tail
+  var oneYearTail = imageA.eq(destinationClass)
+    .and(imageB.eq(destinationClass))
+    .and(imageC.eq(destinationClass))
+    .and(imageD.eq(GRASSLAND_CLASS))
+    .and(nonWaterloggedMask);
+
+  return buildAnnualStack(years, function(year) {
+    var current = selectYear(image, year);
+
+    if (year === yearD) {
+      return current.where(oneYearTail, destinationClass);
+    }
+
+    return current;
+  });
+};
+
+
+// ============================================================
+//  6b. REGLA D: INTRUSIÓN ANTRÓPICA (1 o 2 años)
+// ============================================================
+//  Corrige patrones donde una clase antrópica intrusa aparece
+//  entre bloques de otra clase antrópica. Se detectan bloques
+//  de 1 o 2 años de intrusión.
+//
+//  Pares específicos (definidos en ANTHROPIC_INTRUSION_PAIRS):
+//    - 15-18-15 y 15-18-18-15
+//    - 18-15-18 y 18-15-15-18
+//    - 18-9-18  y 18-9-9-18
+//
+//  Respeta la excepción HAND anegado (Regla PY 2).
+// ============================================================
+var applyAnthropicIntrusionRule = function(image, host, intruder) {
+  return buildAnnualStack(years, function(year) {
+    var current = selectYear(image, year);
+    var corrected = current;
+
+    // Patrón 1 año: host → intruder → host (corrige año central)
+    if (year >= startYear + 1 && year <= endYear - 1) {
+      var prev1 = selectYear(image, year - 1);
+      var next1 = selectYear(image, year + 1);
+
+      var oneYearMask = prev1.eq(host)
+        .and(current.eq(intruder))
+        .and(next1.eq(host))
+        .and(nonWaterloggedMask);
+
+      corrected = corrected.where(oneYearMask, host);
+    }
+
+    // Patrón 2 años: primer año de host → intruder → intruder → host
+    if (year >= startYear + 1 && year <= endYear - 2) {
+      var prev2a  = selectYear(image, year - 1);
+      var next2a  = selectYear(image, year + 1);
+      var next2b  = selectYear(image, year + 2);
+
+      var firstBlockMask = prev2a.eq(host)
+        .and(current.eq(intruder))
+        .and(next2a.eq(intruder))
+        .and(next2b.eq(host))
+        .and(nonWaterloggedMask);
+
+      corrected = corrected.where(firstBlockMask, host);
+    }
+
+    // Patrón 2 años: segundo año de host → intruder → intruder → host
+    if (year >= startYear + 2 && year <= endYear - 1) {
+      var prev3a  = selectYear(image, year - 2);
+      var prev3b  = selectYear(image, year - 1);
+      var next3a  = selectYear(image, year + 1);
+
+      var secondBlockMask = prev3a.eq(host)
+        .and(prev3b.eq(intruder))
+        .and(current.eq(intruder))
+        .and(next3a.eq(host))
+        .and(nonWaterloggedMask);
+
+      corrected = corrected.where(secondBlockMask, host);
+    }
+
+    return corrected;
+  });
+};
+
+
+// ============================================================
+//  7. EJECUCIÓN: APLICAR 2× (destinos 15 y 18)
+// ============================================================
+//  Cada destino se procesa con las 3 reglas en orden.
+//  Después de la primera pasada (15), la clase 12 ya reducida
+//  se procesa con la segunda pasada (18).
+var outputClassification = classification;
+
+DESTINATION_CLASSES.forEach(function(destinationClass) {
+  print('Procesando destino clase 12:', destinationClass);
+  outputClassification = applyOneYearRule(outputClassification, destinationClass);
+  outputClassification = applyShortBlockRule(outputClassification, destinationClass);
+  outputClassification = applyEndSeriesRule(outputClassification, destinationClass);
+});
+
+// ============================================================
+//  7b. EJECUCIÓN: REGLA D (intrusión antrópica)
+// ============================================================
+//  Se aplica una vez por cada par (host, intruder) definido en
+//  ANTHROPIC_INTRUSION_PAIRS. El orden importa porque las
+//  correcciones sucesivas trabajan sobre el resultado anterior.
+ANTHROPIC_INTRUSION_PAIRS.forEach(function(pair) {
+  print('Procesando intrusion antropica: host=' + pair.host + ', intruder=' + pair.intruder);
+  outputClassification = applyAnthropicIntrusionRule(
+    outputClassification, pair.host, pair.intruder
+  );
+});
+
+
+// ============================================================
+//  8. METADATA
+// ============================================================
+outputClassification = outputClassification
+  .rename(bandNames)
+  .toInt8()
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Trajectories clase 12 + intrusion antropica con exception HAND anegado')
+  .set('step', '3_8_trajectories')
+  .set('input_asset', input_name)
+  .set('hand_aux_asset', handAuxName)
+  .set('destination_classes', DESTINATION_CLASSES.join(','))
+  .set('native_classes', NATIVE_CLASSES.join(','))
+  .set('hand_anegado_value', HAND_WATERLOGGED)
+  .set('rule_c1_removed', 'true')
+  .set('rule_c1_removed_reason', '2-year tail can be real abandonment, decision by team')
+  .set('rule_d_enabled', 'true')
+  .set('rule_d_pairs', ANTHROPIC_INTRUSION_PAIRS.map(function(p) {
+    return p.host + '-' + p.intruder + '-' + p.host;
+  }).join(';'));
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', outputClassification.bandNames());
+
+
+// ============================================================
+//  9. VISUALIZACIÓN
+// ============================================================
+// Año pivote configurable para las capas de visualización
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+
+// Máscara de zonas anegadas (donde el filtro NO actúa)
+Map.addLayer(nonWaterloggedMask.not().selfMask(),
+  {palette: ['0000ff']}, 'Zona anegada (excepción PY 2)', false);
+
+// Input vs Output para año pivote
+Map.addLayer(classificationInput, vis, 'Input step3_7 (año ' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, vis, 'Output step3_8 (año ' + Y_VIS + ')', true);
+
+// ---- Diagnóstico visual: píxeles cambiados por el filtro ----
+// Genérico: cualquier pixel donde input != output en el año pivote
+var input_year_vis  = classificationInput.select(band_vis);
+var output_year_vis = outputClassification.select(band_vis);
+var changed_any = input_year_vis.neq(output_year_vis);
+
+Map.addLayer(changed_any.selfMask(),
+  {palette: ['ff00ff']},
+  'Píxeles CAMBIADOS por step3_8 en ' + Y_VIS + ' (magenta)',
+  true);
+
+// Diagnóstico dirigido: cambios específicos por destino
+// Píxeles que pasaron de 12 → 15 (Pasada 1)
+var changed_12to15 = input_year_vis.eq(12).and(output_year_vis.eq(15));
+Map.addLayer(changed_12to15.selfMask(),
+  {palette: ['ff9900']},
+  'Cambios 12→15 en ' + Y_VIS + ' (naranja)',
+  false);
+
+// Píxeles que pasaron de 12 → 18 (Pasada 2)
+var changed_12to18 = input_year_vis.eq(12).and(output_year_vis.eq(18));
+Map.addLayer(changed_12to18.selfMask(),
+  {palette: ['cc00ff']},
+  'Cambios 12→18 en ' + Y_VIS + ' (violeta)',
+  false);
+
+// Píxeles que originalmente eran 12 en el input (para contexto)
+Map.addLayer(input_year_vis.eq(12).selfMask(),
+  {palette: ['ffff00']},
+  'Clase 12 en input step3_7 (' + Y_VIS + ', amarillo)',
+  false);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  10. DIAGNÓSTICO CUANTITATIVO (opcional, deshabilitado por default)
+// ============================================================
+var DIAG_ENABLE = false;
+var DIAG_SCALE  = 500;
+var DIAG_TILE   = 16;
+
+if (DIAG_ENABLE) {
+  var Y_DIAG = 2020;
+  var band_diag = 'classification_' + Y_DIAG;
+  var input_year_diag  = classificationInput.select(band_diag);
+  var output_year_diag = outputClassification.select(band_diag);
+  var changed = input_year_diag.neq(output_year_diag);
+
+  var haChanged = ee.Image.pixelArea().divide(10000).updateMask(changed)
+    .reduceRegion({
+      reducer:    ee.Reducer.sum(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+
+  print('==== DIAGNÓSTICO step3_8 (año ' + Y_DIAG + ', escala ' + DIAG_SCALE + 'm) ====');
+  print('Hectáreas modificadas:', haChanged);
+}
+
+
+// ============================================================
+//  11. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

@@ -1,0 +1,447 @@
+// ============================================================
+//  STEP 3_10 - SILVICULTURE FILTER (Regla PY 1) - MONOLÍTICO
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Corrige errores del clasificador para clase 9 (plantación
+//  forestal), con estrategias distintas según INFONA 2024.
+//
+//  DENTRO DE INFONA 2024:
+//    Regla A: patrones cortos Cerrado (9-3-9, 9-3-3-9)
+//    Regla B: falsa regeneración con ventana larga (8 años)
+//    Regla C: anclaje adaptativo reciente
+//
+//  FUERA DE INFONA 2024:
+//    Regla D: reversión de plantación espuria consolidada
+//      Bloques cortos (1, 2, 3 años) de 9 rodeados por la MISMA
+//      clase persistente (5+ años antes y después) → clase X.
+//
+//  Optimizaciones vs versión anterior:
+//    1. INFONA cargada como raster byte ya materializado
+//       (mascara_nacional_plantaciones_byte), en lugar de
+//       rasterizar FeatureCollection en cada iteración. Este
+//       era el culprit real del peso del filtro.
+//    2. Checkpoints intermedios (ImageCollection.toBands) para
+//       reducir la profundidad del árbol de operaciones:
+//         - Entre reglas (A → B → C → D)
+//         - Entre iteraciones de K dentro de Regla B
+//         - Entre iteraciones de K dentro de una classX en Regla D
+//         - Entre classX's dentro de Regla D
+//    3. Layers de visualización en false por default (para no
+//       intentar renderear al abrir el script).
+//
+//  Con la optimización de INFONA raster, el filtro completo debería
+//  correr sin necesidad de descomponerlo en part1/part2. Si aún
+//  así falla, usar la versión descompuesta.
+//
+//  Input:      Paraguay_Col3_step3_9_false_regrowth_v11
+//  Auxiliar:   mascara_nacional_plantaciones_byte (raster INFONA)
+//  Output:     Paraguay_Col3_step3_10_silviculture_v11
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var rasterdir  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER';
+
+var input_name         = 'Paraguay_Col3_step3_9_false_regrowth_v' + versao_out;
+var infona_raster_name = 'plantaciones_infona_2024';
+var output_name        = 'Paraguay_Col3_step3_10_partABC_v' + versao_out;
+
+var startYear = 1985;
+var endYear   = 2025;
+
+// Clases
+var PLANTATION_CLASS = 9;
+var NATIVE_CLASSES = [3, 4, 6, 11, 12];
+
+// Umbrales Reglas A/B/C (dentro INFONA)
+var MIN_CONSOLIDATED_YEARS   = 8;
+var MIN_PLANTATION_AFTER     = 2;
+var MAX_FALSE_REGROWTH_YEARS = 5;
+var ANCHOR_RECENT_MIN_YEARS  = 5;
+var ANCHOR_RECENT_START      = 2020;
+
+// Umbrales Regla D (fuera INFONA)
+var RULE_D_MAX_BLOCK_YEARS   = 3;
+var RULE_D_PERSISTENT_YEARS  = 5;
+
+// Flags
+var CERRADO_PATTERNS_ENABLE = true;
+var RULE_B_ENABLE           = true;
+var RULE_C_ENABLE           = true;
+var RULE_D_ENABLE           = false;
+
+
+// ============================================================
+// Otros
+// ============================================================
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DE INPUTS
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+// INFONA como raster byte ya materializado.
+// Fix crítico vs la versión anterior con clip().mask() sobre FC:
+// el raster se lee como tiles pre-computados, sin recalcular
+// geometrías en cada .and(infona_mask) del pipeline.
+var infona_mask     = ee.Image(rasterdir + '/' + infona_raster_name);
+var infona_mask_not = infona_mask.eq(0).rename('infona_mask_not');
+
+print('==== INPUT ====');
+print('Classification:', dircol_ft + '/' + input_name);
+print('INFONA raster:', rasterdir + '/' + infona_raster_name);
+
+
+// ============================================================
+//  3. HELPERS Y ARRAY DE BANDAS
+// ============================================================
+var getBandName = function(year) { return 'classification_' + year; };
+
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return getBandName(y); });
+
+var bandsArray = years.map(function(y) {
+  return classificationInput.select(getBandName(y));
+});
+
+var getBand = function(year) { return bandsArray[year - startYear]; };
+var setBand = function(year, img) { bandsArray[year - startYear] = img; };
+
+var isPlantationMask = function(bandImg) { return bandImg.eq(PLANTATION_CLASS); };
+var isNativeMask = function(bandImg) {
+  return bandImg.remap(NATIVE_CLASSES, ee.List.repeat(1, NATIVE_CLASSES.length), 0).eq(1);
+};
+
+// Checkpoint: materializa bandsArray via ImageCollection.toBands para
+// cortar el árbol de operaciones acumulado. NO afecta initialBands
+// (que sigue apuntando a su snapshot original).
+var checkpointBandsArray = function() {
+  var cp = ee.ImageCollection.fromImages(
+    bandsArray.map(function(b, i) { return b.rename(bandNames[i]); })
+  ).toBands().rename(bandNames);
+  bandsArray = years.map(function(y) { return cp.select(getBandName(y)); });
+};
+
+
+// ============================================================
+//  4. REGLA A - PATRONES CORTOS CERRADO (9-3-9, 9-3-3-9)
+// ============================================================
+var applyRuleA = function() {
+  var initialBands = bandsArray.slice();
+
+  for (var y = startYear + 1; y <= endYear - 1; y++) {
+    var prev = initialBands[y - 1 - startYear];
+    var curr = initialBands[y - startYear];
+    var next = initialBands[y + 1 - startYear];
+
+    var mask = isPlantationMask(prev)
+      .and(isNativeMask(curr))
+      .and(isPlantationMask(next))
+      .and(infona_mask);
+
+    setBand(y, getBand(y).where(mask, PLANTATION_CLASS));
+  }
+
+  initialBands = bandsArray.slice();
+
+  for (var y2 = startYear + 1; y2 <= endYear - 2; y2++) {
+    var prev2  = initialBands[y2 - 1 - startYear];
+    var curr2a = initialBands[y2 - startYear];
+    var curr2b = initialBands[y2 + 1 - startYear];
+    var next2  = initialBands[y2 + 2 - startYear];
+
+    var mask2 = isPlantationMask(prev2)
+      .and(isNativeMask(curr2a))
+      .and(isNativeMask(curr2b))
+      .and(isPlantationMask(next2))
+      .and(infona_mask);
+
+    setBand(y2, getBand(y2).where(mask2, PLANTATION_CLASS));
+    setBand(y2 + 1, getBand(y2 + 1).where(mask2, PLANTATION_CLASS));
+  }
+};
+
+
+// ============================================================
+//  5. REGLA B - FALSA REGENERACIÓN VENTANA LARGA (8 años)
+// ============================================================
+var applyRuleB = function() {
+  var initialBands = bandsArray.slice();
+
+  for (var K = 1; K < MAX_FALSE_REGROWTH_YEARS; K++) {
+    var yMin = startYear + MIN_CONSOLIDATED_YEARS;
+    var yMax = endYear - K - MIN_PLANTATION_AFTER + 1;
+
+    for (var y = yMin; y <= yMax; y++) {
+      var antesConsolidada = ee.Image(1);
+      for (var i = 1; i <= MIN_CONSOLIDATED_YEARS; i++) {
+        antesConsolidada = antesConsolidada.and(
+          isPlantationMask(initialBands[y - i - startYear])
+        );
+      }
+
+      var bloqueNativa = ee.Image(1);
+      for (var j = 0; j < K; j++) {
+        bloqueNativa = bloqueNativa.and(
+          isNativeMask(initialBands[y + j - startYear])
+        );
+      }
+
+      var despuesPlantacion = ee.Image(1);
+      for (var k = 0; k < MIN_PLANTATION_AFTER; k++) {
+        despuesPlantacion = despuesPlantacion.and(
+          isPlantationMask(initialBands[y + K + k - startYear])
+        );
+      }
+
+      var mask = antesConsolidada
+        .and(bloqueNativa)
+        .and(despuesPlantacion)
+        .and(infona_mask);
+
+      for (var m = 0; m < K; m++) {
+        setBand(y + m, getBand(y + m).where(mask, PLANTATION_CLASS));
+      }
+    }
+
+    if (K < MAX_FALSE_REGROWTH_YEARS - 1) {
+      checkpointBandsArray();
+    }
+  }
+};
+
+
+// ============================================================
+//  6. REGLA C - ANCLAJE RECIENTE ADAPTATIVO
+// ============================================================
+var applyRuleC = function() {
+  var initialBands = bandsArray.slice();
+
+  var isLastYearPlantation = isPlantationMask(initialBands[endYear - startYear]);
+
+  var anchorActive = ee.Image(0);
+  for (var startWin = ANCHOR_RECENT_START;
+       startWin <= endYear - ANCHOR_RECENT_MIN_YEARS + 1;
+       startWin++) {
+    var windowAll9 = ee.Image(1);
+    for (var w = 0; w < ANCHOR_RECENT_MIN_YEARS; w++) {
+      windowAll9 = windowAll9.and(
+        isPlantationMask(initialBands[startWin + w - startYear])
+      );
+    }
+    anchorActive = anchorActive.or(windowAll9);
+  }
+
+  var anchorMask = anchorActive.and(infona_mask).and(isLastYearPlantation);
+
+  for (var K = 1; K < MAX_FALSE_REGROWTH_YEARS; K++) {
+    var yMin = ANCHOR_RECENT_START;
+    var yMax = endYear - K;
+
+    for (var y = yMin; y <= yMax; y++) {
+      var esInicioValido = isPlantationMask(initialBands[y - 1 - startYear]);
+      var esFinValido    = isPlantationMask(initialBands[y + K - startYear]);
+
+      var bloqueNativa = ee.Image(1);
+      for (var j = 0; j < K; j++) {
+        bloqueNativa = bloqueNativa.and(
+          isNativeMask(initialBands[y + j - startYear])
+        );
+      }
+
+      var mask = anchorMask
+        .and(esInicioValido)
+        .and(esFinValido)
+        .and(bloqueNativa);
+
+      for (var m = 0; m < K; m++) {
+        setBand(y + m, getBand(y + m).where(mask, PLANTATION_CLASS));
+      }
+    }
+  }
+};
+
+
+// ============================================================
+//  7. REGLA D - REVERSIÓN DE PLANTACIÓN ESPURIA (FUERA INFONA)
+// ============================================================
+var RULE_D_PERSISTENT_CLASSES = [3, 4, 6, 11, 12, 15, 18];
+
+var applyRuleD = function() {
+  RULE_D_PERSISTENT_CLASSES.forEach(function(classX, classIdx) {
+    var initialBands = bandsArray.slice();
+
+    for (var K = 1; K <= RULE_D_MAX_BLOCK_YEARS; K++) {
+      var yMin = startYear + RULE_D_PERSISTENT_YEARS;
+      var yMax = endYear - K - RULE_D_PERSISTENT_YEARS + 1;
+
+      for (var y = yMin; y <= yMax; y++) {
+        // Contexto persistente antes: 5 años de classX
+        var contextoAntes = ee.Image(1);
+        for (var i = 1; i <= RULE_D_PERSISTENT_YEARS; i++) {
+          contextoAntes = contextoAntes.and(
+            initialBands[y - i - startYear].eq(classX)
+          );
+        }
+
+        // Bloque exacto de K años de 9
+        var bloque9 = ee.Image(1);
+        for (var j = 0; j < K; j++) {
+          bloque9 = bloque9.and(
+            isPlantationMask(initialBands[y + j - startYear])
+          );
+        }
+
+        // Contexto persistente después: 5 años de classX
+        var contextoDespues = ee.Image(1);
+        for (var k = 0; k < RULE_D_PERSISTENT_YEARS; k++) {
+          contextoDespues = contextoDespues.and(
+            initialBands[y + K + k - startYear].eq(classX)
+          );
+        }
+
+        var mask = contextoAntes
+          .and(bloque9)
+          .and(contextoDespues)
+          .and(infona_mask_not);
+
+        // Corregir los K años de 9 al valor classX
+        for (var m = 0; m < K; m++) {
+          setBand(y + m, getBand(y + m).where(mask, classX));
+        }
+      }
+
+      // Checkpoint entre K's dentro de esta classX
+      if (K < RULE_D_MAX_BLOCK_YEARS) {
+        checkpointBandsArray();
+      }
+    }
+
+    // Checkpoint entre classX's (excepto tras la última)
+    if (classIdx < RULE_D_PERSISTENT_CLASSES.length - 1) {
+      checkpointBandsArray();
+    }
+  });
+};
+
+
+// ============================================================
+//  8. EJECUCIÓN (con checkpoints entre reglas)
+// ============================================================
+if (CERRADO_PATTERNS_ENABLE) {
+  print('Aplicando REGLA A (9-3-9, 9-3-3-9) DENTRO INFONA');
+  applyRuleA();
+  checkpointBandsArray();
+}
+
+if (RULE_B_ENABLE) {
+  print('Aplicando REGLA B (ventana 8 años) DENTRO INFONA');
+  applyRuleB();
+  checkpointBandsArray();
+}
+
+if (RULE_C_ENABLE) {
+  print('Aplicando REGLA C (anclaje reciente) DENTRO INFONA');
+  applyRuleC();
+  checkpointBandsArray();
+}
+
+if (RULE_D_ENABLE) {
+  print('Aplicando REGLA D (reversion plantacion espuria) FUERA INFONA');
+  applyRuleD();
+}
+
+
+// ============================================================
+//  9. RECOMBINACIÓN FINAL
+// ============================================================
+var namedBands = bandsArray.map(function(bandImg, idx) {
+  return bandImg.toInt8().rename(bandNames[idx]);
+});
+
+var outputClassification = ee.ImageCollection.fromImages(namedBands)
+  .toBands()
+  .rename(bandNames);
+
+
+// ============================================================
+//  10. METADATA
+// ============================================================
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Silviculture filter con Reglas A/B/C dentro INFONA + Regla D fuera INFONA (INFONA raster + checkpoints)')
+  .set('step', '3_10_silviculture')
+  .set('input_asset', input_name)
+  .set('infona_raster', rasterdir + '/' + infona_raster_name)
+  .set('plantation_class', PLANTATION_CLASS)
+  .set('min_consolidated_years', MIN_CONSOLIDATED_YEARS)
+  .set('min_plantation_after', MIN_PLANTATION_AFTER)
+  .set('max_false_regrowth_years', MAX_FALSE_REGROWTH_YEARS)
+  .set('anchor_recent_min_years', ANCHOR_RECENT_MIN_YEARS)
+  .set('anchor_recent_start', ANCHOR_RECENT_START)
+  .set('rule_d_max_block_years', RULE_D_MAX_BLOCK_YEARS)
+  .set('rule_d_persistent_years', RULE_D_PERSISTENT_YEARS)
+  .set('rule_d_persistent_classes', RULE_D_PERSISTENT_CLASSES.join(','))
+  .set('cerrado_patterns_enable', CERRADO_PATTERNS_ENABLE ? 'true' : 'false')
+  .set('rule_b_enable', RULE_B_ENABLE ? 'true' : 'false')
+  .set('rule_c_enable', RULE_C_ENABLE ? 'true' : 'false')
+  .set('rule_d_enable', RULE_D_ENABLE ? 'true' : 'false')
+  .set('optimization', 'infona_raster_byte+checkpoints_intermedios');
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+
+
+// ============================================================
+//  11. VISUALIZACIÓN (todos los layers en false por default)
+// ============================================================
+Map.addLayer(classificationInput, vis, 'Input step3_9 (año 2020)', false);
+Map.addLayer(outputClassification, vis, 'Output step3_10 (año 2020)', false);
+
+// Píxeles cambiados por el filtro
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+var changed = classificationInput.select(band_vis).neq(outputClassification.select(band_vis));
+Map.addLayer(changed.selfMask(),
+  {palette: ['00ffff']},
+  'Pixeles CAMBIADOS por step3_10 en ' + Y_VIS + ' (cyan)',
+  false);
+
+// Máscara INFONA para diagnóstico
+Map.addLayer(infona_mask.selfMask(),
+  {palette: ['00ff00']},
+  'INFONA raster (dentro = verde)',
+  false);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  12. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

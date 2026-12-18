@@ -1,0 +1,182 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    /* displayProperties: [
+      {
+        "type": "rectangle"
+      }
+    ] */
+    ee.Geometry.Polygon(
+        [[[-69.76098265557658, -15.478081873090272],
+          [-69.76098265557658, -35.03273602734271],
+          [-53.69897093682658, -35.03273602734271],
+          [-53.69897093682658, -15.478081873090272]]], null, false),
+    limite_region = ee.FeatureCollection("projects/mapbiomas-chaco/COLECCION-3/Limite/Limite_Chaco_col3");
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+/**
+ * @description
+ *    Cálculo de área por clase, año y polígono (departamento) para MapBiomas Paraguay Col3
+ *    Usa reduceRegions para preservar propiedades string (LEVEL_1, LEVEL_2, NAME_STD, REGION)
+ *    y permitir agregación posterior por país, región o departamento.
+ * 
+ * @author
+ *    João Siqueira / Sofía Sarrailhé (script original Chaco Col4)
+ *    Adaptación PY Col3: Camilo Benítez
+ */
+
+// ---------------------------------------------------------
+// CONFIGURACIÓN
+// ---------------------------------------------------------
+
+// Zonas: departamentos MapBiomas PY con propiedades LEVEL_1, LEVEL_2, NAME_STD, REGION
+var zonas = ee.FeatureCollection('projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/VECTOR/departamentos_py_mapbiomas_v2_corregido');
+
+// Propiedades a preservar en el CSV
+var TERR_PROPS = ['LEVEL_1', 'LEVEL_2', 'REGION'];
+
+var version_clasificacion = '1';
+var col = '3';
+var year_inicio = '1985';
+var year_fin = '2025';
+
+// 1 si se quiere usar las filtradas, 0 si se quiere usar sin filtro
+var filtradas = 1;
+
+// En caso de usar versión filtrada ej_'1Nat'. O poner 'Sin-Filtro'
+var version_filtro = 'v9';
+var nombre_periodo = '85-25';
+
+// Años a exportar
+var years = [
+    '1985', '1986', '1987', '1988', '1989', '1990', '1991', '1992',
+    '1993', '1994', '1995', '1996', '1997', '1998', '1999',
+    '2000', '2001', '2002', '2003', '2004', '2005', '2006', '2007', '2008',
+    '2009', '2010', '2011', '2012', '2013', '2014', '2015', '2016',
+    '2017', '2018', '2019', '2020', '2021', '2022', '2023', '2024', '2025'
+];
+
+// Carpeta destino en Google Drive
+var driverFolder = 'Exportar_areas_PY_col3';
+
+// Escala Landsat
+var scale = 30;
+
+// ---------------------------------------------------------
+// ASSET DE CLASIFICACIÓN INTEGRADA
+// ---------------------------------------------------------
+
+// TODO: reemplazar por el path del asset integrado final Col3 cuando esté listo
+var asset = ee.Image('projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft/Paraguay_Col3_classification_ft_v12');
+
+// ---------------------------------------------------------
+// LEYENDA MapBiomas Paraguay Col2/Col3
+// ---------------------------------------------------------
+
+var legend = {
+    0:  {'color': '#ffffff', 'en-us': 'No Data',                      'es': 'Sin datos'},
+    // Clases agregadas (conceptuales, no presentes en el raster)
+    1:  {'color': '#1f8d49', 'en-us': 'Woody Natural Vegetation',     'es': 'Vegetación Leñosa Natural'},
+    10: {'color': '#d6bc74', 'en-us': 'Herbaceous Natural Vegetation','es': 'Vegetación Herbácea Natural'},
+    14: {'color': '#ffefc3', 'en-us': 'Agricultural Areas',           'es': 'Agropecuario'},
+    // Clases finales (presentes en el raster)
+    3:  {'color': '#1f8d49', 'en-us': 'Closed Natural Woodlands',     'es': 'Leñosas cerradas'},
+    4:  {'color': '#7dc975', 'en-us': 'Open Natural Woodlands',       'es': 'Leñosas abiertas'},
+    6:  {'color': '#007785', 'en-us': 'Flooded Natural Woodlands',    'es': 'Leñosas inundables'},
+    9:  {'color': '#ffefc3', 'en-us': 'Forest Plantation',            'es': 'Forestaciones'},
+    11: {'color': '#519799', 'en-us': 'Flooded grasslands',           'es': 'Pastizales inundables'},
+    12: {'color': '#d6bc74', 'en-us': 'Grassland',                    'es': 'Pastizal'},
+    15: {'color': '#edde8e', 'en-us': 'Pasture',                      'es': 'Pastura'},
+    18: {'color': '#e974ed', 'en-us': 'Agriculture',                  'es': 'Agricultura'},
+    22: {'color': '#d4271e', 'en-us': 'Non-vegetated area',           'es': 'Área sin vegetación'},
+    26: {'color': '#2532e4', 'en-us': 'Water body',                   'es': 'Cuerpo de agua'},
+    27: {'color': '#ffffff', 'en-us': 'Not observed',                 'es': 'No observado'}
+};
+
+legend = ee.Dictionary(legend);
+
+// ---------------------------------------------------------
+// PREPARACIÓN DE IMÁGENES
+// ---------------------------------------------------------
+
+// LULC MapBiomas
+var mapbiomas = ee.Image(asset).selfMask();
+
+// Área de pixel en km2
+var pixelArea = ee.Image.pixelArea().divide(1000000);
+
+// ---------------------------------------------------------
+// FUNCIÓN: cálculo de área por clase por polígono, por año
+// ---------------------------------------------------------
+
+var calculateAreaPerYear = function (year) {
+
+    var image = mapbiomas.select('classification_' + year);
+    var pixelAreaClass = pixelArea.addBands(image);
+
+    // reduceRegions: un feature por polígono, con lista 'groups' de {class, sum}
+    var results = pixelAreaClass.reduceRegions({
+        collection: zonas,
+        reducer: ee.Reducer.sum().group(1, 'class'),
+        scale: scale,
+        tileScale: 4
+    });
+
+    // Aplanar: por cada polígono, generar una feature por clase
+    var flattened = results.map(function (f) {
+        var groups = ee.List(f.get('groups'));
+        var props = f.toDictionary(TERR_PROPS);
+
+        var perClass = groups.map(function (g) {
+            g = ee.Dictionary(g);
+            var classId = g.get('class');
+
+            // Fallback para clases no presentes en la leyenda (ej. 127 = nodata sentinel)
+            // No se descartan: se etiquetan como Desconocido_XXX para auditoría en el CSV
+            var className = ee.Algorithms.If(
+                legend.contains(classId),
+                ee.Dictionary(legend.get(classId)).get('es'),
+                ee.String('Desconocido_').cat(ee.Number(classId).format('%d'))
+            );
+
+            return ee.Feature(null)
+                .set(props)
+                .set('class_id', classId)
+                .set('class_name', className)
+                .set('area_km2', g.get('sum'))
+                .set('year', year);
+        });
+
+        return ee.FeatureCollection(perClass);
+    }).flatten();
+
+    return flattened;
+};
+
+// ---------------------------------------------------------
+// LOOP POR AÑO
+// ---------------------------------------------------------
+
+var areas = ee.FeatureCollection(
+    years.map(calculateAreaPerYear)
+).flatten();
+
+// ---------------------------------------------------------
+// EXPORT
+// ---------------------------------------------------------
+
+Export.table.toDrive({
+    collection: areas,
+    description: 'col' + col + '-areas-cover-v' + version_clasificacion + version_filtro + nombre_periodo,
+    folder: driverFolder,
+    fileNamePrefix: 'col' + col + '-areas-cover-v' + version_clasificacion + version_filtro + nombre_periodo,
+    fileFormat: 'CSV',
+    selectors: ['LEVEL_1', 'LEVEL_2', 'NAME_STD', 'REGION', 'year', 'class_id', 'class_name', 'area_km2']
+});
+
+// ---------------------------------------------------------
+// VISUALIZACIÓN
+// ---------------------------------------------------------
+
+Map.addLayer(zonas, {color: 'yellow'}, 'Departamentos');
+Map.centerObject(zonas, 6);

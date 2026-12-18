@@ -1,0 +1,430 @@
+// ============================================================
+//  STEP 3_11 - MEANDROS / INUNDABLES HAND (v4, Modular)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Corrige intrusiones espurias en cauces, meandros y zonas anegadas
+//  con dominancia nativa (HAND = 0) mediante dos reglas diferenciadas:
+//
+//  REGLA 1 (Original):
+//    - Clases antrópicas [15, 18] (pastura y agricultura).
+//    - Bloques cortos <= 3 años, vecinos estrictos, protección fin de serie.
+//
+//  REGLA 2 (Nueva - Silvicultura Riparia):
+//    - Clase [9] (plantación forestal en cauces).
+//    - Bloques de hasta 4 años.
+//    - Condición estricta: SOLO fuera de INFONA (preserva plantaciones reales).
+//
+//  Reemplazo: MODA NATIVA precomputada por pixel (banda estática).
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var handdir    = 'projects/mapbiomas-paraguay/assets/LAND-COVER/AUXILIARY_DATA/RASTER';
+
+var input_name      = 'Paraguay_Col3_step3_10_silviculture2_final_v' + versao_out;
+var handAuxName     = 'col_3_classes_hand_v9';
+var infona_aux_name = 'plantaciones_infona_2024';
+var output_name     = 'Paraguay_Col3_step3_11_meandros_v' + versao_out;
+
+var inspector_A_name  = 'Paraguay_Col3_step3_9_false_regrowth_v' + versao_out;
+var inspector_A_label = 'step3_9';
+var inspector_B_label = 'step3_11 (memoria)';
+
+var startYear = 1985;
+var endYear   = 2025;
+
+// ============================================================
+//  PARÁMETROS REGLA 1 (INTRUSAS ANTRÓPICAS ESTÁNDAR 15, 18)
+// ============================================================
+var ANTHROPIC_INTRUDERS        = [15, 18];
+var MAX_BLOCK_YEARS_ANTHROPIC  = 3;
+var RECENT_ANTHROPIC_WINDOW    = 5;
+
+// ============================================================
+//  PARÁMETROS REGLA 2 (SILVICULTURA RIPARIA 9)
+// ============================================================
+var MAX_BLOCK_YEARS_SILVICULTURE = 4; // Permite limpiar cauces persistentes de 9
+
+// ============================================================
+//  PARÁMETROS GENERALES Y MÁSCARA BASE
+// ============================================================
+var NATIVE_AGGREGATE_THRESHOLD = 0.80; // Tu umbral original
+var HAND_ANEGADO               = 0;
+var NATIVE_CLASSES             = [3, 4, 6, 11, 12];
+var PLANTATION_CLASS           = 9;
+
+// Entorno
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DE INPUTS
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+var handClasses         = ee.Image(handdir + '/' + handAuxName).select('hand_class');
+var infona_mask_raw     = ee.Image(handdir + '/' + infona_aux_name);
+var isInsideInfona      = infona_mask_raw.unmask(0).gt(0);
+
+var inspector_A_image = ee.Image(dircol_ft + '/' + inspector_A_name);
+
+print('==== INPUTS ====');
+print('Classification:', dircol_ft + '/' + input_name);
+print('HAND:', handdir + '/' + handAuxName);
+print('Regla 1 (Antrópicas estándar):', ANTHROPIC_INTRUDERS, 'Max K =', MAX_BLOCK_YEARS_ANTHROPIC);
+print('Regla 2 (Silvicultura riparia):', [PLANTATION_CLASS], 'Max K =', MAX_BLOCK_YEARS_SILVICULTURE);
+
+
+// ============================================================
+//  3. HELPERS Y BANDS ARRAY
+// ============================================================
+var getBandName = function(year) { return 'classification_' + year; };
+
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return getBandName(y); });
+
+// Diccionario estático inmutable para el grafo plano
+var rawBands = {};
+years.forEach(function(y) {
+  rawBands[y] = classificationInput.select(getBandName(y));
+});
+
+var isNativeMask = function(bandImg) {
+  var mask = ee.Image(0);
+  NATIVE_CLASSES.forEach(function(c) {
+    mask = mask.or(bandImg.eq(c));
+  });
+  return mask;
+};
+
+
+// ============================================================
+//  4. PRECÓMPUTO
+// ============================================================
+// 4a. Máscara base: anegado + agregado nativo >= umbral
+var anegadoMask = handClasses.eq(HAND_ANEGADO).rename('anegado');
+
+var nativeCountCollection = ee.ImageCollection.fromImages(
+  years.map(function(y) {
+    return isNativeMask(rawBands[y]);
+  })
+);
+var nativeFreq = nativeCountCollection.sum().divide(years.length).rename('native_freq');
+var freqMask = nativeFreq.gte(NATIVE_AGGREGATE_THRESHOLD).rename('freq_ok');
+
+var baseMask = anegadoMask.and(freqMask).rename('base');
+
+// 4b. Moda nativa por píxel
+var nativeOnlyCollection = ee.ImageCollection.fromImages(
+  years.map(function(y) {
+    var bandImg = rawBands[y];
+    return bandImg.updateMask(isNativeMask(bandImg)).rename('nat_val');
+  })
+);
+var modaNativa = nativeOnlyCollection.mode().rename('moda_nat').unmask(11);
+
+// 4c. Protección de conversión reciente para 15 y 18
+var lastYearBand = rawBands[endYear];
+var lastYearIsAnthropicIntruder = lastYearBand.eq(15).or(lastYearBand.eq(18));
+var recentConversionMask = lastYearIsAnthropicIntruder;
+
+
+// ============================================================
+//  5. EVALUACIÓN DE REGLAS DIFERENCIADAS
+// ============================================================
+var replaceMasks = {};
+years.forEach(function(y) {
+  replaceMasks[y] = ee.Image(0);
+});
+
+// ------------------------------------------------------------
+// REGLA 1: ANTRÓPICAS ESTÁNDAR [15, 18] (Tu lógica original intacta)
+// ------------------------------------------------------------
+for (var K1 = 1; K1 <= MAX_BLOCK_YEARS_ANTHROPIC; K1++) {
+  ANTHROPIC_INTRUDERS.forEach(function(D) {
+    var yMin = startYear;
+    var yMax = endYear - K1 + 1;
+
+    for (var y = yMin; y <= yMax; y++) {
+      var bloqueMask = ee.Image(1);
+      for (var j = 0; j < K1; j++) {
+        bloqueMask = bloqueMask.and(rawBands[y + j].eq(D));
+      }
+
+      var anteriorEsNativa  = (y - 1 >= startYear) ? isNativeMask(rawBands[y - 1]) : ee.Image(0);
+      var anteriorNoEsD     = (y - 1 >= startYear) ? rawBands[y - 1].neq(D)        : ee.Image(1);
+
+      var siguienteEsNativa = (y + K1 <= endYear)  ? isNativeMask(rawBands[y + K1]) : ee.Image(0);
+      var siguienteNoEsD    = (y + K1 <= endYear)  ? rawBands[y + K1].neq(D)        : ee.Image(1);
+
+      var bloqueExacto = anteriorNoEsD.and(siguienteNoEsD);
+      var ambosVecinosNativos = anteriorEsNativa.and(siguienteEsNativa);
+
+      var lastYearOfBlock = y + K1 - 1;
+      var enVentanaFinal = (lastYearOfBlock >= endYear - RECENT_ANTHROPIC_WINDOW + 1);
+      var proteccionActiva = enVentanaFinal ? recentConversionMask.not() : ee.Image(1);
+
+      var maskR1 = baseMask
+        .and(bloqueMask)
+        .and(bloqueExacto)
+        .and(ambosVecinosNativos)
+        .and(proteccionActiva);
+
+      for (var m = 0; m < K1; m++) {
+        replaceMasks[y + m] = replaceMasks[y + m].or(maskR1);
+      }
+    }
+  });
+}
+
+// ------------------------------------------------------------
+// REGLA 2: SILVICULTURA RIPARIA [9] (Regla específica para cauces)
+// ------------------------------------------------------------
+for (var K2 = 1; K2 <= MAX_BLOCK_YEARS_SILVICULTURE; K2++) {
+  var yMin2 = startYear;
+  var yMax2 = endYear - K2 + 1;
+
+  for (var y2 = yMin2; y2 <= yMax2; y2++) {
+    var bloque9Mask = ee.Image(1);
+    for (var j2 = 0; j2 < K2; j2++) {
+      bloque9Mask = bloque9Mask.and(rawBands[y2 + j2].eq(PLANTATION_CLASS));
+    }
+
+    var antEsNat9  = (y2 - 1 >= startYear) ? isNativeMask(rawBands[y2 - 1])           : ee.Image(0);
+    var antNoEs9   = (y2 - 1 >= startYear) ? rawBands[y2 - 1].neq(PLANTATION_CLASS)   : ee.Image(1);
+
+    var sigEsNat9  = (y2 + K2 <= endYear)  ? isNativeMask(rawBands[y2 + K2])           : ee.Image(0);
+    var sigNoEs9   = (y2 + K2 <= endYear)  ? rawBands[y2 + K2].neq(PLANTATION_CLASS)   : ee.Image(1);
+
+    var bloqueExacto9 = antNoEs9.and(sigNoEs9);
+    // Para cauces, basta que al menos uno de los vecinos sea nativo (o ambos)
+    var tieneVecinoNativo9 = antEsNat9.or(sigEsNat9);
+
+    // Condición sine qua non: Debe estar FUERA de INFONA (no destruye plantaciones oficiales)
+    var fueraDeInfona = isInsideInfona.not();
+
+    var maskR2 = baseMask
+      .and(bloque9Mask)
+      .and(bloqueExacto9)
+      .and(tieneVecinoNativo9)
+      .and(fueraDeInfona);
+
+    for (var m2 = 0; m2 < K2; m2++) {
+      replaceMasks[y2 + m2] = replaceMasks[y2 + m2].or(maskR2);
+    }
+  }
+}
+
+// Reconstrucción vectorizada aplicando moda nativa
+var processedBands = years.map(function(y) {
+  var bandYear = rawBands[y];
+  var maskToApply = replaceMasks[y];
+  return bandYear.where(maskToApply, modaNativa).toInt8().rename('classification_' + y);
+});
+
+
+// ============================================================
+//  6. RECOMBINACIÓN FINAL Y METADATA
+// ============================================================
+var outputClassification = ee.Image.cat(processedBands);
+
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Filtro meandros HAND modular: R1 para 15,18 (original) y R2 para 9 (silvicultura riparia fuera de INFONA).')
+  .set('step', '3_11_meandros')
+  .set('input_asset', input_name)
+  .set('hand_aux_asset', handAuxName)
+  .set('infona_aux_asset', infona_aux_name)
+  .set('native_aggregate_threshold', NATIVE_AGGREGATE_THRESHOLD)
+  .set('max_block_years_anthropic', MAX_BLOCK_YEARS_ANTHROPIC)
+  .set('max_block_years_silviculture', MAX_BLOCK_YEARS_SILVICULTURE);
+
+print('==== OUTPUT ====');
+print('Asset destino:', dircol_ft + '/' + output_name);
+
+
+// ============================================================
+//  7. VISUALIZACIÓN DINÁMICA
+// ============================================================
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+
+var visMultiband = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: band_vis
+};
+
+Map.addLayer(classificationInput, visMultiband, 'Input step3_10 (' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, visMultiband, 'Output step3_11 (' + Y_VIS + ')', true);
+
+Map.addLayer(baseMask.selfMask(), {palette: ['ffff00']}, 'Base mask (HAND=0 + Freq Nativa)', false);
+Map.addLayer(isInsideInfona.selfMask(), {palette: ['00ff00']}, 'Límite INFONA (Protegido)', false);
+
+var changed = classificationInput.select(band_vis).neq(outputClassification.select(band_vis));
+Map.addLayer(changed.selfMask(), {palette: ['ff00ff']}, 'Pixeles CAMBIADOS en ' + Y_VIS + ' (magenta)', true);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+Map.setOptions('HYBRID');
+
+
+// ============================================================
+//  8. INSPECTOR INLINE (Idéntico a tu original)
+// ============================================================
+var palette_insp = palettes.get('classification8');
+
+var Chart = {
+    options: {
+        'title': 'Inspector',
+        'legend': 'none',
+        'chartArea': { left: 30, right: 2 },
+        'titleTextStyle': { color: '#ffffff', fontSize: 10, bold: true, italic: false },
+        'tooltip': { textStyle: { fontSize: 10 } },
+        'backgroundColor': '#21242E',
+        'pointSize': 6,
+        'crosshair': { trigger: 'both', orientation: 'vertical', focused: { color: '#dddddd' } },
+        'hAxis': {
+            slantedTextAngle: 90, slantedText: true,
+            textStyle: { color: '#ffffff', fontSize: 8, fontName: 'Arial', bold: false, italic: false },
+            viewWindow: { max: endYear - startYear + 1, min: 0 },
+            gridlines: { color: '#21242E', interval: 1 }
+        },
+        'vAxis': {
+            title: 'Clase',
+            textStyle: { color: '#ffffff', fontSize: 10, bold: false, italic: false },
+            viewWindow: { max: 30, min: 0 },
+            gridlines: { color: '#21242E', interval: 2 }
+        },
+        'lineWidth': 0, 'height': '150px',
+        'series': { 0: { color: '#21242E' } }
+    },
+    data: { imageA: null, imageB: null, point: null },
+    legend: {
+        0:  { 'color': palette_insp[0],  'name': 'Sin datos' },
+        3:  { 'color': palette_insp[3],  'name': 'Bosque' },
+        4:  { 'color': palette_insp[4],  'name': 'Lenosas abiertas' },
+        6:  { 'color': palette_insp[6],  'name': 'Lenosas inundables' },
+        9:  { 'color': palette_insp[9],  'name': 'Plantacion forestal' },
+        11: { 'color': palette_insp[11], 'name': 'Pastizal inundable' },
+        12: { 'color': palette_insp[12], 'name': 'Pastizal' },
+        15: { 'color': palette_insp[15], 'name': 'Pastura' },
+        18: { 'color': palette_insp[18], 'name': 'Agricultura' },
+        22: { 'color': palette_insp[22], 'name': 'Area sin vegetacion' },
+        26: { 'color': palette_insp[26], 'name': 'Agua' }
+    },
+    getLegendEntry: function (classId) {
+        if (Chart.legend[classId] !== undefined) { return Chart.legend[classId]; }
+        return { 'color': '#888888', 'name': 'Clase ' + classId };
+    },
+    loadData: function () {
+        Chart.data.imageA = inspector_A_image;
+        Chart.data.imageB = outputClassification;
+    },
+    init: function () {
+        Chart.loadData();
+        Chart.ui.init();
+    },
+    getSamplePoint: function (image, points) {
+        return image.sampleRegions({ 'collection': points, 'scale': 30, 'geometries': true });
+    },
+    ui: {
+        init: function () {
+            Chart.ui.form.init();
+            Chart.ui.activateMapOnClick();
+        },
+        activateMapOnClick: function () {
+            Map.onClick(function (coords) {
+                var point = ee.Geometry.Point(coords.lon, coords.lat);
+                var bandNames_insp = Chart.data.imageA.bandNames();
+                var newBandNames = bandNames_insp.map(function (b) {
+                    return ee.String(ee.List(ee.String(b).split('_')).get(1));
+                });
+                var imageA = Chart.data.imageA.select(bandNames_insp, newBandNames);
+                var imageB = Chart.data.imageB.select(bandNames_insp, newBandNames);
+                Chart.ui.inspect(Chart.ui.form.chartInspectorB, imageB, point, 1.0);
+                Chart.ui.inspect(Chart.ui.form.chartInspectorA, imageA, point, 1.0);
+            });
+            Map.style().set('cursor', 'crosshair');
+        },
+        refreshGraph: function (chart, sample, opacity) {
+            sample.evaluate(function (featureCollection) {
+                if (featureCollection !== null && featureCollection.features.length > 0) {
+                    var pixels = featureCollection.features.map(function (f) { return f.properties; });
+                    var bands = Object.getOwnPropertyNames(pixels[0]);
+                    bands.sort(function(a, b) { return parseInt(a, 10) - parseInt(b, 10); });
+                    var dataTable = bands.map(function (band) {
+                        var value = pixels.map(function (p) { return p[band]; });
+                        return [band].concat(value);
+                    });
+                    dataTable = dataTable.map(function (point) {
+                        var classId = point[1];
+                        var entry = Chart.getLegendEntry(classId);
+                        var style = 'point {size: 4; fill-color: ' + entry.color + '; opacity: ' + opacity + '}';
+                        var tooltip = 'anio: ' + point[0] + ', clase: [' + classId + '] ' + entry.name;
+                        return point.concat(style).concat(tooltip);
+                    });
+                    var headers = ['anio', 'clase', { 'type': 'string', 'role': 'style' }, { 'type': 'string', 'role': 'tooltip' }];
+                    dataTable = [headers].concat(dataTable);
+                    chart.setDataTable(dataTable);
+                }
+            });
+        },
+        refreshMap: function () {
+            var pointLayer = Map.layers().filter(function (l) { return l.get('name') === 'Pixel'; });
+            if (pointLayer.length > 0) { Map.remove(pointLayer[0]); }
+            Map.addLayer(Chart.data.point, { color: 'red' }, 'Pixel');
+        },
+        inspect: function (chart, image, point, opacity) {
+            Chart.data.point = Chart.getSamplePoint(image, ee.FeatureCollection(point));
+            Chart.ui.refreshMap(Chart.data.point);
+            Chart.ui.refreshGraph(chart, Chart.data.point, opacity);
+        },
+        form: {
+            init: function () {
+                Chart.ui.form.panelChart.add(Chart.ui.form.chartInspectorA);
+                Chart.ui.form.panelChart.add(Chart.ui.form.chartInspectorB);
+                Chart.options.title = inspector_A_label;
+                Chart.ui.form.chartInspectorA.setOptions(Chart.options);
+                Chart.options.title = inspector_B_label;
+                Chart.ui.form.chartInspectorB.setOptions(Chart.options);
+                Map.add(Chart.ui.form.panelChart);
+            },
+            panelChart: ui.Panel({
+                'layout': ui.Panel.Layout.flow('vertical'),
+                'style': { 'width': '450px', 'position': 'bottom-right', 'backgroundColor': '#21242E' }
+            }),
+            chartInspectorA: ui.Chart([['Serie', ''], ['', -1000]]),
+            chartInspectorB: ui.Chart([['Serie', ''], ['', -1000]])
+        }
+    }
+};
+
+Chart.init();
+
+
+// ============================================================
+//  9. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

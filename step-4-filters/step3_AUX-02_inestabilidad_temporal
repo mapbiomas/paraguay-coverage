@@ -1,0 +1,186 @@
+// ============================================================
+//  AUX-02 - IMAGE INCIDENCE (por región)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Genera assets auxiliares (uno por cada una de las 8 regiones)
+//  que caracterizan la inestabilidad temporal de cada pixel a
+//  lo largo de la serie 1985-2024.
+//
+//  Input:  Paraguay_Col3_step3_1_gapFill_v9
+//          (40 bandas classification_1985..classification_2024)
+//
+//  Output (uno por región): Paraguay_Col3_regN_incidence_v9
+//          Bandas del asset:
+//            - incidence : número de transiciones de clase por
+//                          pixel a lo largo de los 40 años
+//                          (countRuns - 1). Un pixel estable
+//                          tiene 0; uno que oscila mucho tiene N.
+//            - valor1    : 1 donde incidence > 6 (muy inestable),
+//                          enmascarado en el resto
+//            - connect   : píxeles conectados con valor1 = 1
+//                          (identifica áreas grandes de ruido)
+//            - mode      : moda temporal por pixel (clase
+//                          dominante en la serie)
+//            - states    : cantidad de clases distintas que
+//                          aparecen en el pixel a lo largo del
+//                          tiempo (countDistinctNonNull)
+//
+//  Consumido por: filtros que quieran actuar solo donde hay
+//  evidencia de ruido temporal (aplicable como umbral en
+//  F04, F05, F06, etc.).
+//
+//  Se corre UNA VEZ después de F01 gap fill. Los assets son
+//  entradas estables para el resto del pipeline.
+//
+//  Adaptado del Pre_incidentes del Chaco AR Col6/Col2.
+//  Cambios vs original:
+//    - Input desde output F01 PY (no del Chaco)
+//    - Iteración sobre las 8 regiones PY (campo reg_id)
+//    - Eliminada máscara de clase 27 (no existe en PY)
+//    - Path de export a classification-ft/ de PY
+//    - Comentarios PAMPA/Schirmbeck eliminados (no aplican)
+//    - Palette hackeada eliminada
+//    - Prints innecesarios eliminados
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out  = '11';
+var dircol_ft   = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_1_gapFill_v' + versao_out;
+
+// Umbral para marcar píxel como "muy inestable"
+// 6 transiciones en 40 años = pixel que cambió muchas veces
+var UMBRAL_INESTABLE = 6;
+ 
+// Años a procesar
+var anos = [
+  '1985','1986','1987','1988','1989','1990','1991','1992','1993','1994',
+  '1995','1996','1997','1998','1999','2000','2001','2002','2003','2004',
+  '2005','2006','2007','2008','2009','2010','2011','2012','2013','2014',
+  '2015','2016','2017','2018','2019','2020','2021','2022','2023','2024'
+];
+
+// Regiones PY (reg_1 a reg_8)
+//CORRER
+var reg_ids = ['reg_1','reg_2'];
+//var reg_ids = ['reg_3','reg_4'];
+//var reg_ids = ['reg_5','reg_6'];
+//var reg_ids = ['reg_7','reg_8'];
+
+
+
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+
+// ============================================================
+//  2. CARGA DEL INPUT
+// ============================================================
+var image_in = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Bandas del input:', image_in.bandNames());
+
+
+// ============================================================
+//  3. ITERACIÓN POR REGIÓN
+// ============================================================
+for (var i_reg = 0; i_reg < reg_ids.length; i_reg++){
+  var reg_id = reg_ids[i_reg];
+  var limite = region_col3.filter(ee.Filter.eq('reg_id', reg_id));
+
+  // ---------------------------------------------------------
+  // 3.1. Crear ImageCollection donde cada imagen es un año
+  // ---------------------------------------------------------
+  var colList = ee.List([]);
+  for (var i_ano = 0; i_ano < anos.length; i_ano++){
+    var ano = anos[i_ano];
+    colList = colList.add(
+      image_in.select(['classification_' + ano], ['classification'])
+    );
+  }
+  var imc_carta = ee.ImageCollection(colList);
+
+  // ---------------------------------------------------------
+  // 3.2. Calcular métricas de estabilidad temporal
+  // ---------------------------------------------------------
+  // Moda temporal (clase dominante a lo largo de la serie)
+  // Renombrar a 'mode': por default el reducer genera 'classification_mode'
+  // porque conserva el prefijo de la banda de origen ('classification').
+  var image_moda = imc_carta.reduce(ee.Reducer.mode()).rename('mode');
+
+  // countRuns cuenta bloques de valores iguales consecutivos.
+  // Restando 1 obtenemos el número de TRANSICIONES entre clases.
+  var image_incidence = imc_carta.reduce(ee.Reducer.countRuns())
+    .subtract(1)
+    .rename('incidence');
+
+  // Cantidad de clases distintas que aparecen en el pixel
+  var states = imc_carta.reduce(ee.Reducer.countDistinctNonNull());
+
+  // ---------------------------------------------------------
+  // 3.3. Agregar bandas auxiliares
+  // ---------------------------------------------------------
+  // valor1: máscara binaria donde el pixel es "muy inestable"
+  var valor1 = image_incidence
+    .mask(image_incidence.gt(UMBRAL_INESTABLE))
+    .where(image_incidence.gt(UMBRAL_INESTABLE), 1)
+    .rename('valor1');
+
+  // connect: píxeles conectados que también son inestables
+  // (para identificar áreas grandes de ruido temporal, no solo puntos aislados)
+  var connect = valor1.connectedPixelCount(100, false).rename('connect');
+
+  image_incidence = image_incidence
+    .addBands(valor1)
+    .addBands(connect)
+    .addBands(image_moda)
+    .addBands(states.rename('states'));
+
+  // ---------------------------------------------------------
+  // 3.4. Metadata y export
+  // ---------------------------------------------------------
+  var output_name = 'Paraguay_Col3_' + reg_id + '_incidence_v' + versao_out;
+
+  image_incidence = image_incidence
+    .set('territory', 'PARAGUAY')
+    .set('version', versao_out)
+    .set('collection_id', 3)
+    .set('description', 'Incidencia temporal por pixel (transiciones, moda, states)')
+    .set('step', 'AUX-02_incidence')
+    .set('region', reg_id)
+    .set('umbral_inestable', UMBRAL_INESTABLE)
+    .set('years', '1985-2024');
+
+  Export.image.toAsset({
+    image:       image_incidence,
+    description: output_name,
+    assetId:     dircol_ft + '/' + output_name,
+    pyramidingPolicy: { '.default': 'mode' },
+    region:      limite.geometry(),
+    scale:       30,
+    maxPixels:   1e13
+  });
+
+  print('Task para ' + reg_id + ':', output_name);
+}
+
+
+// ============================================================
+//  4. VISUALIZACIÓN DE UNA REGIÓN (última del bucle, para debug)
+// ============================================================
+Map.addLayer(image_incidence.select('incidence'),
+  {min: 0, max: 10, palette: ['ffffff','ffff00','ff9900','ff0000','660000']},
+  'Incidence (última región del bucle)');
+Map.addLayer(image_incidence.select('states'),
+  {min: 1, max: 6, palette: ['ffffff','ffff00','ff9900','ff0000','660000','000000']},
+  'States (última región del bucle)', false);
+Map.addLayer(image_incidence.select('mode'),
+  {min: 0, max: 69},
+  'Moda temporal (última región del bucle)', false);
+Map.addLayer(region_col3, {}, 'Regiones col3', false);

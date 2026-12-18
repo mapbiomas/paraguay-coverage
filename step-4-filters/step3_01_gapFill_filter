@@ -1,0 +1,245 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_1 - GAP FILL FILTER (F01)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Rellena huecos temporales por pixel en la clasificación
+//  mergeada. Aplica forward fill (t0 → tn: si un año está
+//  enmascarado, hereda el valor del año anterior) y luego
+//  backward fill (tn → t0: rellena huecos que quedaron al
+//  principio con el valor del año siguiente).
+//
+//  Input:  Paraguay_Col3_step3_0_merge_and_integration_v9
+//          (40 bandas: classification_1985 ... classification_2025)
+//
+//  Output: Paraguay_Col3_step3_1_gapFill_v9
+//          (40 bandas: classification_1985 ... classification_2025,
+//           sin huecos temporales)
+//
+//  Notas de diseño:
+//    - Base: Cerrado 06 (mejor estructurado que step3_1 legacy)
+//    - NO se generan bandas connect_YYYY (F02 las recalcula)
+//    - imagePixelYear opcional vía flag (default apagado)
+//    - pyramidingPolicy 'mode' (era 'sample' en legacy)
+//    - Basura de Code Editor eliminada
+//    - region: region_col3.geometry() (era polígono dibujado)
+// ============================================================
+
+
+// ============================================================
+//  1. FLAGS DE CONFIGURACIÓN
+// ============================================================
+// Exportar además el raster de tracking del año que se usó
+// para rellenar cada pixel (útil para QA de gap fill).
+// Default: false. Activar solo si se necesita diagnóstico.
+var EXPORTAR_PIXEL_YEAR = false;
+
+
+// ============================================================
+//  2. CONFIGURACIÓN
+// ============================================================
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var dircol   = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification';
+var dircol_ft = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var versao_out = '12';
+var col = 3;
+var description_step = 'apply gapFill to remove noData';
+var step = '3_1_gapFill';
+
+var input_name  = 'Paraguay_Col3_step3_0_merge_and_integration_v' + versao_out;
+var output_name = 'Paraguay_Col3_step' + step + '_v' + versao_out;
+
+// Palette y visualización
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis  = {'min': 0, 'max': 69, 'palette': palettes.get('classification9')};
+var vis2 = {'bands': 'classification_2024', 'min': 0, 'max': 69,
+            'palette': palettes.get('classification9')};
+
+
+// ============================================================
+//  3. CARGA DEL INPUT
+// ============================================================
+var image = ee.Image(dircol + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol + '/' + input_name);
+print('Bandas del input:', image.bandNames());
+
+
+// ============================================================
+//  4. AÑOS Y NOMBRES DE BANDAS
+// ============================================================
+var years = [
+  1985, 1986, 1987, 1988, 1989, 1990, 1991, 1992, 1993, 1994,
+  1995, 1996, 1997, 1998, 1999, 2000, 2001, 2002, 2003, 2004,
+  2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014,
+  2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024,
+  2025
+];
+
+var bandNames = ee.List(years.map(function(year){
+  return 'classification_' + String(year);
+}));
+
+
+// ============================================================
+//  5. PADDING DE BANDAS FALTANTES
+// ============================================================
+// Si por algún motivo falta un año en el input, se crea una
+// banda vacía enmascarada para que el algoritmo de gap fill
+// pueda procesarla. Sin esto, si falta un año, el iterate
+// falla al no encontrar la banda esperada.
+var bandsOccurrence = ee.Dictionary(
+  bandNames.cat(image.bandNames()).reduce(ee.Reducer.frequencyHistogram())
+);
+
+var bandsDictionary = bandsOccurrence.map(function(key, value){
+  return ee.Image(
+    ee.Algorithms.If(
+      ee.Number(value).eq(2),
+      // Banda presente en el input: usar la real
+      image.select([key]).byte(),
+      // Banda faltante: crear vacía enmascarada
+      ee.Image().rename([key]).byte().updateMask(image.select(0))
+    )
+  );
+});
+
+var imageAllBands = ee.Image(
+  bandNames.iterate(function(band, img){
+    return ee.Image(img).addBands(bandsDictionary.get(ee.String(band)));
+  }, ee.Image().select())
+);
+
+
+// ============================================================
+//  6. FUNCIÓN DE GAP FILL (FORWARD + BACKWARD)
+// ============================================================
+var applyGapFill = function(image){
+  // Forward fill: t0 → tn
+  // Para cada año, si tiene huecos, los rellena con el año anterior
+  var imageFilledt0tn = bandNames.slice(1).iterate(
+    function(bandName, previousImage){
+      var currentImage = image.select(ee.String(bandName));
+      previousImage = ee.Image(previousImage);
+      // unmask con el valor del pixel del año inmediato anterior
+      currentImage = currentImage.unmask(previousImage.select([0]));
+      return currentImage.addBands(previousImage);
+    },
+    ee.Image(image.select([bandNames.get(0)]))
+  );
+  imageFilledt0tn = ee.Image(imageFilledt0tn);
+
+  // Backward fill: tn → t0
+  // Para huecos que quedaron al inicio (los primeros años sin datos
+  // originales), rellena con el año siguiente
+  var bandNamesReversed = bandNames.reverse();
+  var imageFilledtnt0 = bandNamesReversed.slice(1).iterate(
+    function(bandName, previousImage){
+      var currentImage = imageFilledt0tn.select(ee.String(bandName));
+      previousImage = ee.Image(previousImage);
+      currentImage = currentImage.unmask(
+        previousImage.select(previousImage.bandNames().length().subtract(1))
+      );
+      return previousImage.addBands(currentImage);
+    },
+    ee.Image(imageFilledt0tn.select([bandNamesReversed.get(0)]))
+  );
+
+  // Selecciona las bandas en orden cronológico
+  return ee.Image(imageFilledtnt0).select(bandNames);
+};
+
+
+// ============================================================
+//  7. APLICACIÓN DEL GAP FILL
+// ============================================================
+var imageFilled = applyGapFill(imageAllBands);
+
+
+// ============================================================
+//  8. VISUALIZACIÓN
+// ============================================================
+Map.addLayer(image, vis2, 'Input (con huecos)', false);
+Map.addLayer(imageFilled, vis2, 'Output F01 (sin huecos)');
+
+
+// ============================================================
+//  9. METADATA
+// ============================================================
+var classification_filtered = imageFilled
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', col)
+  .set('description', description_step)
+  .set('step', step);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', classification_filtered.bandNames());
+
+
+// ============================================================
+//  10. EXPORT PRINCIPAL
+// ============================================================
+Export.image.toAsset({
+  image: classification_filtered.toInt8(),
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});
+
+
+// ============================================================
+//  11. EXPORT OPCIONAL: TRACKING DE AÑO POR PIXEL (QA)
+// ============================================================
+// Genera un raster donde cada pixel guarda el año que se usó
+// para rellenarlo durante el gap fill. Si un pixel no tenía
+// hueco en el año Y, en la banda Y guarda el valor Y. Si tenía
+// hueco y se rellenó con el valor del año Y-1, guarda Y-1.
+// Útil para QA de gap fill (saber cuánto se rellenó vs. cuánto
+// era dato original).
+if (EXPORTAR_PIXEL_YEAR) {
+  var imagePixelYear = ee.Image.constant(years)
+    .updateMask(imageAllBands)
+    .rename(bandNames);
+
+  var pixelYearFilled = applyGapFill(imagePixelYear);
+
+  var qa_output_name = 'Paraguay_Col3_step' + step + '_pixelYear_v' + versao_out;
+
+  Export.image.toAsset({
+    image: pixelYearFilled.toInt16(),  // int16 porque los años exceden int8
+    description: qa_output_name,
+    assetId: dircol_ft + '/' + qa_output_name,
+    pyramidingPolicy: { '.default': 'mode' },
+    region: region_col3.geometry(),
+    scale: 30,
+    maxPixels: 1e13
+  });
+
+  print('==== EXPORT QA ====');
+  print('Asset pixelYear:', dircol_ft + '/' + qa_output_name);
+  Map.addLayer(pixelYearFilled, {bands: 'classification_1985', min: 1985, max: 2025},
+    'QA: año usado para rellenar 1985', false);
+}

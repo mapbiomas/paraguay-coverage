@@ -1,0 +1,311 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_4 - TOPOGRAPHIC FILTER (F04)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Corrige errores de clasificación causados por sombras de
+//  relieve o pendientes escarpadas. Tres reglas:
+//
+//    Regla 1: Pastizal inundable (11) en pendiente >12% se
+//      reemplaza por Bosque (3). Los humedales no pueden existir
+//      en pendientes fuertes.
+//
+//    Regla 2: Agua (26) en pendiente >15% CON historia de
+//      vegetación (>=2 años como clase nativa) se reemplaza por
+//      Bosque (3). Agua "inestable" en pendiente es probablemente
+//      sombra topográfica mal clasificada. La condición de
+//      historia protege embalses reales en zonas montañosas.
+//
+//    Regla 3: Agua (26) en pendiente >=40% se reemplaza por
+//      Bosque (3) SIN condición de historia. Pendientes extremas
+//      no admiten agua en ningún caso.
+//
+//  Aplicabilidad: útil sobre todo para Región Oriental (Alto
+//  Paraná con quebradas, Cordillera de los Altos, Ybytyruzú).
+//  En Chaco (relieve plano) las reglas raramente se activan.
+//
+//  Input:  Paraguay_Col3_step3_3_urban_v9
+//          (40 bandas classification_1985..classification_2025)
+//
+//  Output: Paraguay_Col3_step3_4_topographic_v9
+//          (40 bandas classification_YYYY con correcciones topo)
+//
+//  Notas de adaptación del Cerrado 08:
+//    - Cerrado usa clase 33 para agua; PY usa 26.
+//    - Cerrado tiene regla para Mosaic (21) en pendiente >50%;
+//      PY no tiene esa clase, regla descartada.
+//    - Cerrado usa MERIT DEM; acá se usa SRTM para consistencia
+//      con AUX-01 HAND.
+//    - Historia de vegetación considera clases nativas PY
+//      [3, 4, 6, 11, 12] en vez de [3, 4, 11, 12, 50] del Cerrado.
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_3_urban_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_4_topographic_v' + versao_out;
+
+// Clases relevantes en la leyenda PY
+var FOREST_CLASS   = 3;
+var WETLAND_CLASS  = 11;
+var WATER_CLASS    = 26;
+
+// Clases nativas usadas para computar historia de vegetación
+var NATIVE_CLASSES = [3, 4, 6, 11, 12];
+
+// Umbrales de pendiente (en porcentaje)
+var WETLAND_SLOPE_THRESHOLD    = 12;   // pendiente sobre la cual wetland es anómalo
+var WATER_SLOPE_THRESHOLD      = 15;   // pendiente sobre la cual water es sospechoso
+var WATER_EXTREME_SLOPE        = 40;   // pendiente extrema sobre la cual water siempre es error
+
+// Mínimo de años como vegetación nativa para considerar water anómalo (regla 2)
+var MIN_VEGETATION_YEARS = 2;
+
+// Regiones PY
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// Palette
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2025'
+};
+
+
+// ============================================================
+//  2. CARGA DEL INPUT
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUT ====');
+print('Asset:', dircol_ft + '/' + input_name);
+print('Bandas del input:', classificationInput.bandNames());
+
+var projection = classificationInput.projection();
+
+
+// ============================================================
+//  3. DEM Y CÁLCULO DE PENDIENTE (%)
+// ============================================================
+// SRTM 30m global. Mismo dataset usado en AUX-01 HAND para
+// consistencia. La pendiente se calcula en grados y se convierte
+// a porcentaje.
+var regionsMask = ee.Image(1).clip(region_col3);
+var dem = ee.Image("USGS/SRTMGL1_003").updateMask(regionsMask);
+
+// Slope en grados
+var slopeDegrees = ee.Terrain.slope(dem);
+
+// Convertir a porcentaje: slope_% = tan(radianes) * 100
+var slopePercent = slopeDegrees
+  .expression('tan(3.141593/180 * degrees) * 100', {
+    'degrees': slopeDegrees
+  })
+  .rename('slope')
+  .toInt16();
+
+
+// ============================================================
+//  4. HISTORIA DE VEGETACIÓN (para regla 2)
+// ============================================================
+// Cuenta cuántos años cualquiera el pixel fue clasificado como
+// alguna clase nativa (3, 4, 6, 11, 12) en la serie 1985-2025.
+// Se usa como salvaguarda: solo removemos "agua" en pendientes
+// si el pixel tuvo vegetación en el pasado — así no borramos
+// embalses reales en zonas elevadas.
+var bandNames = classificationInput.bandNames();
+var classificationStack = classificationInput.select(bandNames);
+
+// Stack booleano: 1 donde el pixel es clase nativa cualquier año
+var vegetationStack = classificationStack
+  .eq(NATIVE_CLASSES[0])
+  .or(classificationStack.eq(NATIVE_CLASSES[1]))
+  .or(classificationStack.eq(NATIVE_CLASSES[2]))
+  .or(classificationStack.eq(NATIVE_CLASSES[3]))
+  .or(classificationStack.eq(NATIVE_CLASSES[4]));
+
+// Suma temporal: cuántos años totales el pixel fue nativo
+var vegetationCount = vegetationStack
+  .reduce(ee.Reducer.sum())
+  .rename('vegetation_count')
+  .toInt16();
+
+// Máscara: pixel con al menos N años de historia nativa
+var vegetationAtLeastN = vegetationCount
+  .gte(MIN_VEGETATION_YEARS)
+  .rename('vegetation_at_least_n');
+
+
+// ============================================================
+//  5. FUNCIÓN DE FILTRO TOPOGRÁFICO (por año)
+// ============================================================
+var applyTopographicFilter = function(bandName, accumulatedImage) {
+  bandName = ee.String(bandName);
+  var imageYear = classificationInput.select(bandName);
+
+  // Regla 1: wetland en pendiente alta = anomalía
+  var wetlandOnSteepSlope = imageYear.eq(WETLAND_CLASS)
+    .and(slopePercent.gte(WETLAND_SLOPE_THRESHOLD));
+
+  // Regla 2: water en pendiente moderada + historial clase nativa = sombra
+  var waterOnSteepSlope = imageYear.eq(WATER_CLASS)
+    .and(slopePercent.gte(WATER_SLOPE_THRESHOLD))
+    .and(vegetationAtLeastN);
+
+  // Regla 3: water en pendiente extrema = error
+  var waterOnExtremeSlope = imageYear.eq(WATER_CLASS)
+    .and(slopePercent.gte(WATER_EXTREME_SLOPE));
+
+  // Aplicar las tres correcciones: todo pasa a Forest (3)
+  var filteredYear = imageYear
+    .where(wetlandOnSteepSlope,   FOREST_CLASS)
+    .where(waterOnSteepSlope,     FOREST_CLASS)
+    .where(waterOnExtremeSlope,   FOREST_CLASS)
+    .rename(bandName)
+    .byte();
+
+  return ee.Image(accumulatedImage).addBands(filteredYear);
+};
+
+
+// ============================================================
+//  6. ITERACIÓN SOBRE LOS AÑOS
+// ============================================================
+var initialImage = ee.Image([]);
+var filtered = ee.Image(
+  bandNames.iterate(applyTopographicFilter, initialImage)
+);
+
+
+// ============================================================
+//  7. METADATA
+// ============================================================
+filtered = filtered
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Topographic filter (correcciones de wetland/water en pendientes)')
+  .set('step', '3_4_topographic')
+  .set('input_asset', input_name)
+  .set('dem_source', 'USGS/SRTMGL1_003')
+  .set('wetland_slope_threshold', WETLAND_SLOPE_THRESHOLD)
+  .set('water_slope_threshold', WATER_SLOPE_THRESHOLD)
+  .set('water_extreme_slope', WATER_EXTREME_SLOPE)
+  .set('min_vegetation_years', MIN_VEGETATION_YEARS);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+print('Bandas del output:', filtered.bandNames());
+
+
+// ============================================================
+//  8. VISUALIZACIÓN
+// ============================================================
+// Slope % con paleta de terreno
+Map.addLayer(slopePercent,
+  {min: 0, max: 50,
+   palette: ['577590','43aa8b','90be6d','f9c74f','f8961e','f3722c','f94144']},
+  'Slope %', false);
+
+// Historia de vegetación (cuántos años nativo)
+Map.addLayer(vegetationCount,
+  {min: 0, max: 40,
+   palette: ['ffffff','d9f0a3','addd8e','78c679','31a354','006837']},
+  'Vegetation count (años como nativo)', false);
+
+// Píxeles candidatos a corrección water shadow (diagnóstico)
+var correctedWaterCandidate = classificationStack
+  .eq(WATER_CLASS)
+  .and(slopePercent.gte(WATER_SLOPE_THRESHOLD))
+  .and(vegetationAtLeastN)
+  .reduce(ee.Reducer.anyNonZero())
+  .selfMask();
+
+Map.addLayer(correctedWaterCandidate,
+  {min: 1, max: 1, palette: ['ff00ff']},
+  'Candidatos a corrección water-shadow (todos los años)', false);
+
+// Input vs Output para año 2025
+Map.addLayer(classificationInput, vis, 'Input (año 2025)', false);
+Map.addLayer(filtered, vis, 'Output F03 (año 2025)', true);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  9. DIAGNÓSTICO CUANTITATIVO (opcional, deshabilitado por default)
+// ============================================================
+// Mismo patrón que URB: los reduceRegion sobre todo PY pueden
+// timeoutear en modo interactivo. Se recomienda hacer el
+// diagnóstico contra el asset ya exportado.
+var DIAG_ENABLE = false;
+var DIAG_SCALE  = 500;
+var DIAG_TILE   = 16;
+
+if (DIAG_ENABLE) {
+  var Y_DIAG = 2020;
+  var band_diag = 'classification_' + Y_DIAG;
+  var input_year_diag  = classificationInput.select(band_diag);
+  var output_year_diag = filtered.select(band_diag);
+  var changed = input_year_diag.neq(output_year_diag);
+
+  var haChanged = ee.Image.pixelArea().divide(10000).updateMask(changed)
+    .reduceRegion({
+      reducer:    ee.Reducer.sum(),
+      geometry:   region_col3.geometry(),
+      scale:      DIAG_SCALE,
+      maxPixels:  1e13,
+      tileScale:  DIAG_TILE,
+      bestEffort: true
+    });
+
+  var fromClasses = input_year_diag.updateMask(changed);
+  var histogramSource = fromClasses.reduceRegion({
+    reducer:    ee.Reducer.frequencyHistogram(),
+    geometry:   region_col3.geometry(),
+    scale:      DIAG_SCALE,
+    maxPixels:  1e13,
+    tileScale:  DIAG_TILE,
+    bestEffort: true
+  });
+
+  print('==== DIAGNÓSTICO step3_4 (año ' + Y_DIAG + ', escala ' + DIAG_SCALE + 'm) ====');
+  print('Hectáreas modificadas:', haChanged);
+  print('Clases de origen:', histogramSource);
+}
+
+
+// ============================================================
+//  10. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: filtered.toInt8(),
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

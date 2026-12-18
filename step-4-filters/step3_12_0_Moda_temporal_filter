@@ -1,0 +1,452 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]),
+    image = ee.Image("projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification/RF_reg_10_v3"),
+    geometry2 = /* color: #d63000 */ee.Geometry.MultiPolygon(
+        [[[[-58.291480132113385, -22.18861372010592],
+           [-58.255774565707135, -22.460470177025673],
+           [-58.148657866488385, -22.83055498088433],
+           [-58.016821928988385, -23.040499013416323],
+           [-57.843787261019635, -23.253901619614528],
+           [-57.62886721707432, -23.374342392146886],
+           [-57.533423491488385, -23.397661223704475],
+           [-57.46063906766026, -23.378124103075155],
+           [-57.41394717312901, -23.325800863696653],
+           [-57.310950346957135, -23.255794202376812],
+           [-57.32948977566807, -23.17375766356371],
+           [-57.360388823519635, -23.139666149969248],
+           [-57.38819796658604, -23.11914392899419],
+           [-57.37927157498448, -23.072404704480245],
+           [-57.36897189236729, -23.048713082364714],
+           [-57.36073214627354, -23.03702367961192],
+           [-57.367598601351666, -23.01553780840126],
+           [-57.370345183382916, -23.00795374230824],
+           [-57.372405119906354, -22.99973718963187],
+           [-57.369658537875104, -22.98456685531704],
+           [-57.36450869656651, -22.965601541422217],
+           [-57.3693152151212, -22.955169484576324],
+           [-57.37721163846104, -22.92228743745659],
+           [-57.394377776156354, -22.890662556932195],
+           [-57.414290495882916, -22.894141654788122],
+           [-57.43488986111729, -22.904894665915194],
+           [-57.466063794888186, -22.90279434173745],
+           [-57.46348887423389, -22.892990008183492],
+           [-57.46692210177295, -22.888245721453206],
+           [-57.47344523409717, -22.8828686626609],
+           [-57.477565107144045, -22.87590979982309],
+           [-57.47893839815967, -22.869899585831874],
+           [-57.481341657437014, -22.861674651533974],
+           [-57.483058271206545, -22.854398333114403],
+           [-57.496791181362795, -22.854398333114403],
+           [-57.497306165493654, -22.860092876319463],
+           [-57.49661951998584, -22.86499631955346],
+           [-57.494044599331545, -22.874486352125093],
+           [-57.49816447237842, -22.879072963509163],
+           [-57.50108271578662, -22.87590979982309],
+           [-57.506060895718264, -22.86942508392659],
+           [-57.511039075649904, -22.8672107197868],
+           [-57.51721888522022, -22.8672107197868],
+           [-57.518248853481936, -22.870532252460546],
+           [-57.52271204928272, -22.87606795975741],
+           [-57.5392883677364, -22.8662482102281],
+           [-57.55645450543171, -22.86435014164833],
+           [-57.56419307495104, -22.849138865160647],
+           [-57.54256374145495, -22.843443863120932],
+           [-57.52402431274401, -22.842494672928854],
+           [-57.50960475707995, -22.843127467126234],
+           [-57.493468587646355, -22.844709439739606],
+           [-57.479735677490105, -22.835217328079505],
+           [-57.48162395263659, -22.804996364288066],
+           [-57.48128062988268, -22.789329456777462],
+           [-57.47716075683581, -22.770178569818164],
+           [-57.47115260864245, -22.76210590325632],
+           [-57.4684060266112, -22.747858856919787],
+           [-57.47613078857409, -22.7331353483928],
+           [-57.476216619262566, -22.712709792583425],
+           [-57.48067981506335, -22.704158654702823],
+           [-57.482482259521355, -22.70154570049903],
+           [-57.485228841552605, -22.698061684014423],
+           [-57.48703128601061, -22.696240458311316],
+           [-57.49115115905749, -22.68998475954553],
+           [-57.498189275512566, -22.68032349915378],
+           [-57.51260883117663, -22.671770339839664],
+           [-57.516213720092644, -22.664642299612424],
+           [-57.52102023864733, -22.65656340634343],
+           [-57.518445317993034, -22.631690103241905],
+           [-57.5218785455321, -22.61172483229843],
+           [-57.52359515930163, -22.60174110993294],
+           [-57.52325183654772, -22.599522406597494],
+           [-57.521706884155144, -22.596352768366334],
+           [-57.52281758607952, -22.59242055128872],
+           [-57.524190877095144, -22.585843131321838],
+           [-57.53311726869671, -22.564286011942087],
+           [-57.54479024232952, -22.52052738133914],
+           [-57.54547688783733, -22.474216928959358],
+           [-57.55508992494671, -22.44185385866099],
+           [-57.579122517720144, -22.41329193666866],
+           [-57.59766194643108, -22.39551710936802],
+           [-57.628560994282644, -22.353610312841795],
+           [-57.631307576313894, -22.30851468234558],
+           [-57.636800740376394, -22.285643724927],
+           [-57.63268086732952, -22.265946290580477],
+           [-57.63886067689983, -22.241161708907867],
+           [-57.62718770326702, -22.19730132494615],
+           [-57.601095173970144, -22.169325227252255],
+           [-57.579122517720144, -22.145159571605813],
+           [-57.55577657045452, -22.11335633603284],
+           [-57.55028340639202, -22.067547074622016],
+           [-57.57225606264202, -22.01663047646064],
+           [-57.653280232563894, -22.01281099333665],
+           [-57.87163350404827, -22.03572634747247],
+           [-58.06664082826702, -22.043363974795156]]],
+         [[[-57.64577301209374, -23.32255197002761],
+           [-57.50020416443749, -23.554387649786065],
+           [-57.17885406678124, -23.536762288499038],
+           [-56.98110016053124, -23.44608029327896],
+           [-56.78609283631249, -23.332640229126667],
+           [-56.65425689881249, -23.209006341871202],
+           [-56.58559234803124, -23.082731291132973],
+           [-56.71193512146874, -23.092837670641288],
+           [-56.74489410584374, -23.072624151833505],
+           [-56.491604106878476, -22.91091615460533],
+           [-56.34191538617535, -22.779297222298027],
+           [-56.255398052190976, -22.68430081593794],
+           [-56.280117290472226, -22.589238529268112],
+           [-56.326809185003476, -22.54485364391225],
+           [-56.4819910697691, -22.639946600798773],
+           [-56.48473765180035, -22.68430081593794],
+           [-56.499843852972226, -22.7077393921805],
+           [-56.5369227103941, -22.718507122902015],
+           [-56.59391428754254, -22.72230729619576],
+           [-56.63854624555035, -22.75080523065002],
+           [-56.66601206586285, -22.78436184265594],
+           [-56.719570415472226, -22.80968212322242],
+           [-56.769008892034726, -22.811580954644217],
+           [-56.83561350629254, -22.834364866751883],
+           [-56.865139263128476, -22.834997698765335],
+           [-56.9049647025816, -22.828036384756267],
+           [-56.94067026898785, -22.828669246198043],
+           [-56.990795391058164, -22.838794629037046],
+           [-57.018261211370664, -22.86600286078268],
+           [-57.057400005315976, -22.907753733205404],
+           [-57.059459941839414, -22.92230026077469],
+           [-57.081432598089414, -22.96656268944631],
+           [-57.1082117728941, -22.995641542082502],
+           [-57.12777990128144, -23.0007533894279],
+           [-57.186144769445505, -23.006441782501565],
+           [-57.218073785558786, -23.002649547092627],
+           [-57.23798650528535, -22.982738563287693],
+           [-57.253779351965036, -22.965985779821843],
+           [-57.28261846329316, -22.962508526834004],
+           [-57.2956647279416, -22.965037446966342],
+           [-57.30493444229707, -22.970095145329253],
+           [-57.310770929113474, -22.976100916356256],
+           [-57.31317418839082, -22.98210642048629],
+           [-57.31729406143769, -22.987795599206695],
+           [-57.327799279064514, -22.995558868834067],
+           [-57.33269162830768, -22.998956263162555],
+           [-57.340759713024475, -23.000615424666513],
+           [-57.345480400890686, -23.001326487639332],
+           [-57.347025353283264, -23.0055927868065],
+           [-57.35414930042682, -23.016652934248942],
+           [-57.355522591442444, -23.020918748769795],
+           [-57.356724221081116, -23.03008189400897],
+           [-57.36427732166705, -23.03513715578675],
+           [-57.37904020008502, -23.06104239517195],
+           [-57.566804856448535, -23.112774910340462],
+           [-57.651948899417285, -23.307145303725108]]],
+         [[[-56.37499730629008, -22.75562841481276],
+           [-56.81445043129008, -22.993503217051334],
+           [-56.79797093910258, -23.141331349896035],
+           [-56.69222753089946, -23.17037245547905],
+           [-56.56588475746196, -23.12112513005093],
+           [-56.49310033363383, -23.028895668085216],
+           [-56.35714452308696, -22.90877649005748],
+           [-56.23766820472758, -22.736631122249143],
+           [-56.29397313636821, -22.64920960037534]]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ============================================================
+//  STEP 3_12 - TEMPORAL 1SOLO (moda por pixel)
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Cleanup temporal general: corrige apariciones de UN SOLO año
+//  aislado de una clase X en píxeles que son temporalmente
+//  estables en su clase moda.
+//
+//  Condiciones para corregir un año Y de un pixel:
+//    1. Año Y-1 ≠ X (previo distinto)
+//    2. Año Y   = X (actual)
+//    3. Año Y+1 ≠ X (siguiente distinto)
+//    4. Frecuencia de la moda del pixel > 40% (pixel estable)
+//
+//  Reemplazo: la clase moda del propio pixel.
+//
+//  Los años de borde (startYear y endYear) NO se evalúan (no
+//  tienen contexto anterior/posterior completo).
+//
+//  Base: chaco_ar/Filtro_12_temporal_1SOLO_AR_85-24.js.
+//  Adaptaciones vs Chaco AR:
+//    - Rango temporal 1985-2025 (41 años)
+//    - Clases PY: [22, 26, 12, 3, 4, 6, 11, 15, 18, 9]
+//    - Opción de usar moda precomputada desde AUX-02 (regN_incidence)
+//      via mosaico regional con prioridad 4>5>7>3>6>2>1>8.
+//
+//  Input:      Paraguay_Col3_step3_11_meandros_v11
+//  Auxiliar (opcional): Paraguay_Col3_regN_incidence_v9 (por región)
+//  Output:     Paraguay_Col3_step3_12_temporal_1solo_v11
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN
+// ============================================================
+var versao_out = '12';
+var dircol_ft  = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+
+var input_name  = 'Paraguay_Col3_step3_11_meandros_v' + versao_out;
+var output_name = 'Paraguay_Col3_step3_12_temporal_1solo_v' + versao_out;
+
+// Versión del auxiliar AUX-02 (regN_incidence)
+// Si USE_AUX_INCIDENCE = true, asegurate que estos assets existan
+// y cubran las 8 regiones. Si el AUX-02 no está actualizado al
+// nuevo rango temporal, la moda podría reflejar 40 años en vez
+// de 41 — impacto marginal en la mayoría de píxeles.
+var aux_versao = '9';
+
+var startYear = 1985;
+var endYear   = 2025;
+
+// ============================================================
+//  PARÁMETROS AJUSTABLES
+// ============================================================
+// Modo de cálculo de la moda:
+//   true  → cargar banda 'mode' precomputada desde los 8 assets
+//           Paraguay_Col3_regN_incidence_v9 y mosaicar con
+//           prioridad regional 4>5>7>3>6>2>1>8.
+//   false → calcular la moda en línea sobre las 41 bandas del
+//           input (equivalente al Chaco AR original).
+// Ambos modos producen el mismo resultado si el AUX-02 se
+// generó con el mismo rango temporal que el input.
+var USE_AUX_INCIDENCE = false;
+
+// Umbral de frecuencia de moda (%). El pixel solo se corrige si
+// toma su moda MÁS de FREQ_THRESHOLD % de los años. 40% viene
+// del Chaco AR original.
+var FREQ_THRESHOLD = 40;
+
+// Orden de clases a procesar. El orden NO afecta el resultado
+// final (converge a punto fijo), es por trazabilidad.
+var CLASSES_ORDER = [22, 26, 12, 3, 4, 6, 11, 15, 18, 9];
+
+// Prioridad regional para mosaicar AUX-02 (solo si USE_AUX_INCIDENCE=true).
+// En ee.ImageCollection.mosaic() la última imagen tiene prioridad,
+// entonces reg_4 (máxima prioridad) va al final de la lista.
+var REG_PRIORITY_MOSAIC_ORDER = ['reg_8', 'reg_1', 'reg_2', 'reg_6', 'reg_3', 'reg_7', 'reg_5', 'reg_4'];
+
+
+// Otros
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var vis = {
+  min: 0, max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_2020'
+};
+
+
+// ============================================================
+//  2. CARGA DE INPUTS
+// ============================================================
+var classificationInput = ee.Image(dircol_ft + '/' + input_name);
+
+print('==== INPUTS ====');
+print('Classification:', dircol_ft + '/' + input_name);
+print('USE_AUX_INCIDENCE:', USE_AUX_INCIDENCE);
+print('FREQ_THRESHOLD (%):', FREQ_THRESHOLD);
+
+
+// ============================================================
+//  3. HELPERS Y ARRAY DE BANDAS
+// ============================================================
+var getBandName = function(year) { return 'classification_' + year; };
+
+var years = [];
+for (var y = startYear; y <= endYear; y++) { years.push(y); }
+var bandNames = years.map(function(y) { return getBandName(y); });
+
+// Solo seleccionamos las bandas de clasificación (evita bandas espurias)
+var classification = classificationInput.select(bandNames);
+
+var bandsArray = years.map(function(y) {
+  return classification.select(getBandName(y));
+});
+
+var getBand = function(year) { return bandsArray[year - startYear]; };
+var setBand = function(year, img) { bandsArray[year - startYear] = img; };
+
+
+// ============================================================
+//  4. CÓMPUTO DE MODA (según flag USE_AUX_INCIDENCE)
+// ============================================================
+var moda;
+
+if (USE_AUX_INCIDENCE) {
+  // Modo A: cargar banda 'mode' precomputada por región y mosaicar
+  print('Modo: moda desde AUX-02 (regN_incidence_v' + aux_versao + ')');
+  var aux_images = REG_PRIORITY_MOSAIC_ORDER.map(function(reg_id) {
+    return ee.Image(dircol_ft + '/Paraguay_Col3_' + reg_id + '_incidence_v' + aux_versao)
+      .select('mode');
+  });
+  moda = ee.ImageCollection.fromImages(aux_images).mosaic().rename('moda');
+} else {
+  // Modo B: cálculo en línea (Chaco AR original)
+  print('Modo: moda calculada en linea sobre ' + years.length + ' bandas');
+  moda = classification.reduce(ee.Reducer.mode()).rename('moda');
+}
+
+
+// ============================================================
+//  5. CÓMPUTO DE FRECUENCIA DE LA MODA
+// ============================================================
+// Frecuencia (%) = % de años en que el pixel toma su moda.
+// Se calcula sobre las 41 bandas del input.
+var isMode = classification.eq(moda);  // 41 bandas booleanas
+var freqPct = isMode.reduce(ee.Reducer.mean()).multiply(100).rename('freq_pct');
+
+// Máscara: pixel estable temporalmente (freq de moda supera umbral)
+var freqMask = freqPct.gt(FREQ_THRESHOLD).rename('freq_ok');
+
+
+// ============================================================
+//  6. FUNCIÓN 1SOLO POR CLASE
+// ============================================================
+// Para una clase X y todos los años medios de la serie:
+//   Detecta pixeles con patrón (año-1 ≠ X, año = X, año+1 ≠ X)
+//   Y con freq de moda > umbral
+//   Reemplaza el año con la moda del pixel
+//
+// SEMÁNTICA (idéntica al Chaco AR):
+//   Todas las evaluaciones de una clase se hacen contra el estado
+//   INICIAL de esa pasada (snapshot fijo por clase). Los resultados
+//   se acumulan en bandsArray, y la siguiente clase parte del
+//   estado ya modificado por la anterior.
+var apply1SOLOForClass = function(classId) {
+  var initialBands = bandsArray.slice();
+
+  for (var year = startYear + 1; year <= endYear - 1; year++) {
+    var previous = initialBands[year - 1 - startYear];
+    var current  = initialBands[year     - startYear];
+    var next     = initialBands[year + 1 - startYear];
+
+    var isolatedClass = previous.neq(classId)
+      .and(current.eq(classId))
+      .and(next.neq(classId));
+
+    var mask = isolatedClass.and(freqMask);
+
+    setBand(year, getBand(year).where(mask, moda));
+  }
+};
+
+
+// ============================================================
+//  7. EJECUCIÓN
+// ============================================================
+print('Procesando ' + CLASSES_ORDER.length + ' clases: ' + CLASSES_ORDER.join(','));
+CLASSES_ORDER.forEach(function(classId) {
+  print('  → Clase ' + classId);
+  apply1SOLOForClass(classId);
+});
+
+
+// ============================================================
+//  8. RECOMBINACIÓN FINAL
+// ============================================================
+var namedBands = bandsArray.map(function(bandImg, idx) {
+  return bandImg.toInt8().rename(bandNames[idx]);
+});
+
+var outputClassification = ee.ImageCollection.fromImages(namedBands)
+  .toBands()
+  .rename(bandNames);
+
+
+// ============================================================
+//  9. METADATA
+// ============================================================
+outputClassification = outputClassification
+  .set('territory', 'PARAGUAY')
+  .set('version', versao_out)
+  .set('collection_id', 3)
+  .set('description', 'Temporal 1SOLO: corrige apariciones aisladas de 1 año con moda temporal como ancla')
+  .set('step', '3_12_temporal_1solo')
+  .set('input_asset', input_name)
+  .set('use_aux_incidence', USE_AUX_INCIDENCE ? 'true' : 'false')
+  .set('aux_incidence_version', aux_versao)
+  .set('freq_threshold_pct', FREQ_THRESHOLD)
+  .set('classes_processed', CLASSES_ORDER.join(','))
+  .set('bordes_excluidos', startYear + ',' + endYear);
+
+print('==== OUTPUT ====');
+print('Asset:', dircol_ft + '/' + output_name);
+
+
+// ============================================================
+//  10. VISUALIZACIÓN
+// ============================================================
+var Y_VIS = 2020;
+var band_vis = 'classification_' + Y_VIS;
+
+Map.addLayer(classificationInput, vis, 'Input step3_11 (' + Y_VIS + ')', false);
+Map.addLayer(outputClassification, vis, 'Output step3_12 (' + Y_VIS + ')', false);
+
+// Moda temporal (una banda, no clasificación multianual)
+Map.addLayer(moda, vis, 'Moda temporal por pixel', false);
+
+// Freq de moda como continua
+Map.addLayer(freqPct,
+  {min: 0, max: 100, palette: ['ffffff', 'ffff00', '008000']},
+  'Frecuencia de moda (%)', false);
+
+// Máscara donde el filtro puede actuar
+Map.addLayer(freqMask.selfMask(),
+  {palette: ['00ffff']},
+  'Freq mask (freq > ' + FREQ_THRESHOLD + '%)', false);
+
+// Píxeles cambiados
+var input_year_vis  = classificationInput.select(band_vis);
+var output_year_vis = outputClassification.select(band_vis);
+var changed = input_year_vis.neq(output_year_vis);
+Map.addLayer(changed.selfMask(),
+  {palette: ['ff00ff']},
+  'Pixeles CAMBIADOS por step3_12 en ' + Y_VIS + ' (magenta)',
+  false);
+
+Map.addLayer(region_col3, {}, 'Regiones col3', false);
+
+
+// ============================================================
+//  11. EXPORT
+// ============================================================
+Export.image.toAsset({
+  image: outputClassification,
+  description: output_name,
+  assetId: dircol_ft + '/' + output_name,
+  pyramidingPolicy: { '.default': 'mode' },
+  region: region_col3.geometry(),
+  scale: 30,
+  maxPixels: 1e13
+});

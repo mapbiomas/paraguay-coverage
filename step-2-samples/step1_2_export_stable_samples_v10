@@ -1,0 +1,125 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-61.87764262639209, -19.324844507816024],
+          [-63.45967387639209, -22.261865754925502],
+          [-59.04316997014209, -27.579591008123824],
+          [-55.59346293889209, -28.007220469959037],
+          [-53.87959575139209, -26.44422828399793],
+          [-53.79170512639209, -23.838831938587845],
+          [-55.81318950139209, -21.772983211582847],
+          [-58.16426372014209, -19.304108529649977],
+          [-60.31758403264209, -18.847256108941924]]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+
+/**
+ * MapBiomas Paraguay - Collection 3
+ * Exportacion de muestras estables a partir del mapa estable.
+ *
+ * Salida: GENERAL/SAMPLES
+ */
+
+//Output asset id
+var output_asset = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/SAMPLES'
+//Stable map last version
+var stable_map_version = '3_5'
+// Import the palettes module
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+var versao_out = '10'
+// Define the palettes for visualization
+var vis = {'min': 0,'max': 69,'palette': palettes.get('classification9'), format: 'png'};
+// regions module (properties names normalization Zona_X -> reg_X)
+var regUtils = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+//Stable map
+var stable_map = ee.Image('projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/STABLE/paraguay_STABLE_MAP_col2_'+stable_map_version)
+stable_map = stable_map.rename('class_reference')
+Map.addLayer(stable_map, vis)
+
+//Region id in the region fature collection
+var region_id = 'reg_id'
+//Region feature collection
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+// ---- Clean outer boundary derived from the regions themselves ----
+// maxError (m) for geometry simplification in dissolve/buffer/intersect
+var maxError = 30;
+
+// Small inward buffer (meters, negative) to trim the outer fringe of the
+// region FC's existing buffer where border noise pixels live.
+var border_buffer = -300;
+
+// Dissolve all region polygons into a single geometry, then erode it.
+// Eroding the UNION only affects the true outer edge; internal seams between
+// adjacent regions are interior to the union and remain intact.
+var regions_inner = region_col3.geometry(maxError).buffer(border_buffer, maxError);
+
+// Optional: visualize to verify the setback
+Map.addLayer(region_col3, {color: 'red'}, 'regions (raw)', false);
+Map.addLayer(regions_inner, {color: 'yellow'}, 'regions inner (eroded)', false);
+// ------------------------------------------------------------------
+
+// Define a list of regions and the number of samples for each class in each region.
+var regioes_list  = [//region,    3,     4,     6,     9,    11,    12,    15,    18,    22,     26]
+                    ['reg_1',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_2',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_3',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_4',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_5',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_6',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_7',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ['reg_8',   800,   800,   800,   800,   800,   800,   800,   800,   800,    800],
+                    ]
+
+// Loop through each region and create stratified samples.
+for (var i_regiao=0;i_regiao<regioes_list.length; i_regiao++){
+  var lista = regioes_list[i_regiao]; // Get the current region's data from the regioes_lista array.
+  var regiao = lista[0]; // Extract the region name from the current region's data.
+
+  // Filter the regioesCollection to get the geometry for the current region.
+  var limite = region_col3.filterMetadata(region_id, "equals", regiao);
+
+  // Clip this region to the eroded union. Internal region borders are
+  // preserved; only the part touching the dissolved outer edge gets trimmed.
+  var limite_geom = limite.geometry(maxError).intersection(regions_inner, maxError);
+
+  // Create a stratified sample of the mapa_estavel image for the current region.
+  var reg_training_estavel = stable_map.stratifiedSample({
+    'numPoints': 0, // Set the number of points to 0, as the number of points per class is defined in 'classPoints'.
+    'classBand': 'class_reference', // Specify the band containing the class labels.
+    'region': limite_geom, // Sample only inside the eroded region geometry.
+    // Specify the class values and the number of points to sample for each class.
+    'classValues': [       3,       4,         6,        9,       11,       12,       15,        18,       22,         26],
+    'classPoints': [lista[1], lista[2],  lista[3], lista[4], lista[5], lista[6], lista[7], lista[8],  lista[9],  lista[10]],
+    'scale': 30, // Set the scale of the sampling (in meters).
+    'seed': 1, // Set the random seed for reproducibility.
+    'geometries': true // Return geometries with the sample points.
+  });
+
+  // Add the region ID to each feature in the stratified sample.
+  reg_training_estavel = reg_training_estavel.map(
+            function (feature) {
+                return feature.set(region_id, regiao);
+            });
+
+  // Merge the stratified samples from the current region with the samples from previous regions.
+  // For the first region, initialize the training_estavel FeatureCollection.
+  if (i_regiao == 0){ 
+    var training_estavel = reg_training_estavel }  
+  // For subsequent regions, merge the new samples with the existing FeatureCollection.
+  else {
+    training_estavel = training_estavel.merge(reg_training_estavel); }
+}
+
+
+// Add the training samples FeatureCollection to the map.
+Map.addLayer(training_estavel, {}, 'training estavel', false);
+
+// Print the size of the training samples FeatureCollection to the console.
+print('training_estavel size', training_estavel.size());
+
+// Export the training samples FeatureCollection to an asset.
+Export.table.toAsset(training_estavel,
+                     'samples_stable_v'+versao_out,
+                     output_asset+ '/samples_stable_v'+versao_out);

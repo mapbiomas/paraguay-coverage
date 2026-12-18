@@ -1,0 +1,266 @@
+// ============================================================
+//  STANDALONE - FRECUENCIA TEMPORAL POR CLASE
+//  MapBiomas Paraguay Colección 3
+// ============================================================
+//  Herramienta de diagnóstico que muestra, para cada pixel del
+//  país, cuántos años de la serie 1985-2024 fue clasificado como
+//  la clase objetivo. Superpone la clasificación de un año pivote
+//  para dar contexto ecológico.
+//
+//  Uso:
+//    1. Editar sección CONFIG con el step, versión, año pivote y
+//       clase objetivo a analizar
+//    2. Correr el script
+//    3. Alternar capas del panel Layers para inspeccionar
+//    4. La leyenda aparece en la esquina superior izquierda del mapa
+//
+//  Casos de uso típicos:
+//    - Diagnóstico agricultura (18): dónde se consolida, dónde
+//      aparece esporádicamente
+//    - Diagnóstico plantación (9): identificar zonas de silvicultura
+//    - Diagnóstico urbano (22): validar huella urbana histórica
+//    - Diagnóstico bosque (3): consistencia de vegetación estable
+//
+//  Interpretación de la escala:
+//    - Amarillo pálido: aparición esporádica, probablemente ruido
+//      o error puntual del clasificador
+//    - Naranja: presencia moderada, transiciones legítimas o error
+//      intermedio
+//    - Rojo intenso: presencia frecuente
+//    - Rojo oscuro: consolidación temporal, característica estable
+//      del pixel
+// ============================================================
+
+
+// ============================================================
+//  1. CONFIGURACIÓN - EDITAR ANTES DE CORRER
+// ============================================================
+var STEP_NAME    = 'step3_7_frequency';   // step del pipeline a analizar
+var VERSION      = '11';                    // versión del asset
+var YEAR_PIVOT   = 2020;                   // año de la clasificación superpuesta
+var TARGET_CLASS = 6;                     // clase a diagnosticar
+                                           //   3 = bosque
+                                           //   4 = leñosa abierta
+                                           //   6 = leñosa inundable
+                                           //   9 = plantación
+                                           //   11 = pastizal inundable
+                                           //   12 = pastizal
+                                           //   15 = pastura
+                                           //   18 = agricultura
+                                           //   22 = área sin vegetación
+                                           //   26 = agua
+
+// Rango temporal de la serie
+var START_YEAR = 1985;
+var END_YEAR   = 2024;
+
+
+// ============================================================
+//  2. CATÁLOGO DE CLASES (para etiquetas dinámicas en leyenda)
+// ============================================================
+var CLASS_NAMES = {
+  3:  'Bosque',
+  4:  'Leñosa abierta',
+  6:  'Leñosa inundable',
+  9:  'Plantación forestal',
+  11: 'Pastizal inundable',
+  12: 'Pastizal',
+  15: 'Pastura',
+  18: 'Agricultura',
+  22: 'Área sin vegetación',
+  26: 'Agua'
+};
+
+
+// ============================================================
+//  3. IMPORTS
+// ============================================================
+var regUtils    = require('users/benitezrcamilo/MapBiomasPY:collection3/modules/aoi_field_normalization');
+var region_col3 = regUtils.loadRegionCol3Fixed();
+
+var palettes = require('users/mapbiomas/modules:Palettes.js');
+
+
+// ============================================================
+//  4. CONSTRUCCIÓN DEL PATH Y CARGA
+// ============================================================
+var dircol_ft = 'projects/mapbiomas-paraguay/assets/LAND-COVER/COLLECTION-3/GENERAL/classification-ft';
+var assetName = 'Paraguay_Col3_' + STEP_NAME + '_v' + VERSION;
+var assetPath = dircol_ft + '/' + assetName;
+
+var classification = ee.Image(assetPath);
+
+print('==== ASSET CARGADO ====');
+print('Path:', assetPath);
+print('Bandas disponibles:', classification.bandNames());
+
+
+// ============================================================
+//  5. CÁLCULO DE FRECUENCIA TEMPORAL
+// ============================================================
+// Suma binaria: para cada año, is_target = 1 si es TARGET_CLASS, 0 si no
+// Total = número de años que el pixel fue TARGET_CLASS en toda la serie
+var years = [];
+for (var y = START_YEAR; y <= END_YEAR; y++) { years.push(y); }
+
+var frequencyImage = ee.ImageCollection(
+  years.map(function(y){
+    var band = 'classification_' + y;
+    return classification.select(band).eq(TARGET_CLASS).rename('is_target');
+  })
+).sum().rename('frequency');
+
+var totalYears = years.length;
+
+
+// ============================================================
+//  6. PALETA CONTINUA (0 a total años)
+// ============================================================
+var frequencyPalette = ['ffffff', 'ffff99', 'ff9933', 'ff3300', '990000'];
+
+var frequencyVis = {
+  min: 0,
+  max: totalYears,
+  palette: frequencyPalette
+};
+
+
+// ============================================================
+//  7. VISUALIZACIÓN
+// ============================================================
+
+// Capa 1: frecuencia continua (0 a 40 años)
+var targetName = CLASS_NAMES[TARGET_CLASS] || ('clase ' + TARGET_CLASS);
+Map.addLayer(
+  frequencyImage,
+  frequencyVis,
+  'Frecuencia ' + targetName + ' (0-' + totalYears + ' años)',
+  true
+);
+
+// Capa 2: clasificación completa del año pivote (contexto ecológico)
+var classificationVis = {
+  min: 0,
+  max: 69,
+  palette: palettes.get('classification9'),
+  bands: 'classification_' + YEAR_PIVOT
+};
+
+Map.addLayer(
+  classification,
+  classificationVis,
+  'Clasificación año ' + YEAR_PIVOT,
+  false
+);
+
+// Capa 3: solo píxeles clase objetivo en el año pivote
+var targetInYear = classification
+  .select('classification_' + YEAR_PIVOT)
+  .eq(TARGET_CLASS);
+
+Map.addLayer(
+  targetInYear.selfMask(),
+  {palette: ['0000ff']},
+  targetName + ' en año ' + YEAR_PIVOT + ' (aislado)',
+  false
+);
+
+// Capa 4: regiones col3 (contornos de referencia)
+Map.addLayer(region_col3, {color: 'black'}, 'Regiones col3', false);
+
+
+// ============================================================
+//  8. PANEL DE LEYENDA EN EL MAPA
+// ============================================================
+var legendPanel = ui.Panel({
+  style: {
+    position: 'top-left',
+    padding: '8px 12px',
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    border: '1px solid #666'
+  }
+});
+
+// Título de la leyenda
+legendPanel.add(ui.Label({
+  value: 'Frecuencia de ' + targetName,
+  style: {fontWeight: 'bold', fontSize: '13px', margin: '0 0 6px 0'}
+}));
+
+legendPanel.add(ui.Label({
+  value: '(años como clase ' + TARGET_CLASS + ' en la serie ' + START_YEAR + '-' + END_YEAR + ')',
+  style: {fontSize: '10px', color: '#555', margin: '0 0 8px 0'}
+}));
+
+// Función auxiliar para crear filas de leyenda
+var makeLegendRow = function(color, labelText) {
+  var colorBox = ui.Label({
+    style: {
+      backgroundColor: color,
+      padding: '8px',
+      margin: '0 6px 0 0',
+      border: '1px solid #888'
+    }
+  });
+  var label = ui.Label({
+    value: labelText,
+    style: {margin: '0', fontSize: '11px'}
+  });
+  return ui.Panel({
+    widgets: [colorBox, label],
+    layout: ui.Panel.Layout.Flow('horizontal'),
+    style: {margin: '0 0 3px 0'}
+  });
+};
+
+// Ancla los colores de la paleta a valores representativos
+var legendEntries = [
+  {color: '#ffffff', label: '0 años (nunca)'},
+  {color: '#ffff99', label: '~10 años (esporádico)'},
+  {color: '#ff9933', label: '~20 años (moderado)'},
+  {color: '#ff3300', label: '~30 años (frecuente)'},
+  {color: '#990000', label: '~40 años (consolidado)'}
+];
+
+legendEntries.forEach(function(entry) {
+  legendPanel.add(makeLegendRow(entry.color, entry.label));
+});
+
+// Nota final en la leyenda
+legendPanel.add(ui.Label({
+  value: 'Año superpuesto: ' + YEAR_PIVOT,
+  style: {fontSize: '10px', color: '#333', margin: '8px 0 0 0'}
+}));
+
+Map.add(legendPanel);
+
+
+// ============================================================
+//  9. VISTA SATELITAL POR DEFECTO
+// ============================================================
+Map.setOptions('HYBRID');
+
+
+// ============================================================
+//  10. INSTRUCCIONES EN CONSOLE
+// ============================================================
+print('');
+print('==== PARÁMETROS ACTIVOS ====');
+print('Step analizado:', STEP_NAME + '_v' + VERSION);
+print('Clase objetivo:', TARGET_CLASS + ' (' + targetName + ')');
+print('Año pivote:', YEAR_PIVOT);
+print('Serie temporal:', START_YEAR + '-' + END_YEAR);
+
+print('');
+print('==== CAPAS DISPONIBLES ====');
+print('1. Frecuencia clase (activa) - mapa continuo 0-' + totalYears + ' años');
+print('2. Clasificación año pivote - contexto ecológico completo');
+print('3. Clase objetivo aislada en año pivote');
+print('4. Regiones col3 (contornos)');
+
+print('');
+print('==== USO ====');
+print('Editar CONFIG al inicio del script para:');
+print('- Cambiar step o versión: STEP_NAME, VERSION');
+print('- Cambiar año superpuesto: YEAR_PIVOT');
+print('- Cambiar clase a diagnosticar: TARGET_CLASS');
